@@ -2,7 +2,7 @@
 date: 2026-12-12
 title: GUI でフォルダ毎にまとめて表示・選択・削除できるようにする
 branch: feat-gui-folder-grouping
-status: IMPLEMENTING
+status: CODE_REVIEWING
 review_cycles: 0
 max_review_cycles: 3
 related_files:
@@ -16,13 +16,16 @@ related_files:
   - tests/test_maccleaner.py
   - README.md
 related_memory: []
+pr_url: https://github.com/Zappa0420/MacCleaner/pull/2
+head_sha: 1bc6af266147bc27cd356b9786cb5d0e7dd6833b
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 0/3）
+- 状態: CODE_REVIEWING（レビューサイクル 0/3）
 - ブランチ: feat-gui-folder-grouping
-- 次のアクション: 実装と検証を進め、PRを作成する
+- PR: https://github.com/Zappa0420/MacCleaner/pull/2 / head: 1bc6af266147bc27cd356b9786cb5d0e7dd6833b
+- 次のアクション: レビュー結果を確認する
 <!-- HANDOFF:END -->
 
 # GUI: フォルダ毎のグループ表示
