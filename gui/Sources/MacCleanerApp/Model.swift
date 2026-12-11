@@ -31,6 +31,8 @@ struct Category: Identifiable, Hashable {
         Category(id: "temp", label: "一時ファイル", symbol: "clock.arrow.circlepath"),
         Category(id: "caches", label: "キャッシュ", symbol: "internaldrive"),
         Category(id: "orphans", label: "参照されない設定", symbol: "gearshape"),
+        Category(id: "launchagents", label: "機能しない自動起動", symbol: "bolt.slash"),
+        Category(id: "leftovers", label: "アプリの残りデータ", symbol: "shippingbox"),
     ]
 }
 

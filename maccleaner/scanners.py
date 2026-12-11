@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import refs
-from .config import CATEGORIES, Settings
+from .config import CATEGORIES, LEFTOVER_DIRS, Settings
 
 _DAY = 86400
 
@@ -67,8 +67,16 @@ def assess(category: str, path: Path, age_days: int) -> tuple[str, str]:
     if category == "orphans":
         if path.name.endswith(".savedState"):
             return RISK_SAFE, "ウインドウの配置などの復元情報です。アプリが見つからないため使われません"
+        if path.parent.name == "ByHost":
+            return (RISK_CAUTION,
+                    "この Mac 専用のアプリ設定です。参照元の判定は推定のため、そのアプリを使っている場合は設定が失われます")
         return (RISK_CAUTION,
                 "アプリの設定です。参照元の判定は推定のため、そのアプリを使っている・入れ直す場合は設定が失われます")
+    if category == "launchagents":
+        return RISK_SAFE, "起動先のプログラムがなく、ログインのたびに起動に失敗している設定です"
+    if category == "leftovers":
+        return (RISK_UNKNOWN,
+                "アプリが見つからないデータです。書類や履歴など作り直せない内容を含む場合があります")
     return RISK_UNKNOWN, ""
 
 
@@ -190,26 +198,53 @@ def scan_caches(settings: Settings) -> list[Item]:
                            settings.cache_days, False)
 
 
+# ByHost の設定名の末尾に付く、この Mac を表す識別子（UUID、または 12 桁の 16 進数）
+_HOST_SUFFIX_RE = re.compile(
+    r"\.([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{12})$")
+
+
 def _orphan_candidates(settings: Settings) -> list[tuple[Path, str]]:
-    """(パス, バンドル ID) の候補。設定ファイルと保存されたウインドウ状態を対象にする."""
+    """(パス, バンドル ID) の候補。設定ファイル（ホスト別を含む）と保存されたウインドウ状態。"""
     out: list[tuple[Path, str]] = []
-    for path in _children(settings.library / "Preferences"):
+    prefs = settings.library / "Preferences"
+    for path in _children(prefs):
         if path.suffix == ".plist" and not path.is_symlink() and path.is_file():
             out.append((path, path.stem))
+    for path in _children(prefs / "ByHost"):
+        if path.suffix == ".plist" and not path.is_symlink() and path.is_file():
+            # 「<バンドル ID>.<この Mac の識別子>.plist」から識別子を除く
+            out.append((path, _HOST_SUFFIX_RE.sub("", path.stem)))
     for path in _children(settings.library / "Saved Application State"):
         if path.name.endswith(".savedState") and not path.is_symlink() and path.is_dir():
             out.append((path, path.name[: -len(".savedState")]))
     return out
 
 
-def scan_orphans(settings: Settings,
-                 spotlight: Callable[[str], bool] | None = None) -> list[Item]:
-    """インストール済みアプリからも launchd からも参照されない設定ファイル。
+def _leftover_candidates(settings: Settings) -> list[tuple[Path, str]]:
+    """(パス, バンドル ID) の候補。アプリごとのデータ置き場の直下にある項目。"""
+    out: list[tuple[Path, str]] = []
+    for name in LEFTOVER_DIRS:
+        for path in _children(settings.library / name):
+            if path.is_symlink():
+                continue
+            bundle_id = path.name
+            if name == "Cookies":
+                if not bundle_id.endswith(".binarycookies"):
+                    continue
+                bundle_id = bundle_id[: -len(".binarycookies")]
+            out.append((path, bundle_id))
+    return out
+
+
+def _scan_unreferenced(settings: Settings, category: str, candidates: list[tuple[Path, str]],
+                       spotlight: Callable[[str], bool] | None) -> list[Item]:
+    """候補のうち、インストール済みアプリからも launchd からも参照されないもの。
 
     誤検出を避けるため、次のすべてを満たすものだけを対象にする:
       - 名前が逆ドメイン形式で、Apple 純正ではない
+        （「Google」のような共有フォルダは、どのアプリのものか決められないので対象外）
       - 既知のバンドル ID・launchd Label と（接頭辞を含め）一致しない
-      - orphan_days 日以上更新されていない（.app を持たないコマンドラインツールの設定を守る）
+      - orphan_days 日以上更新されていない（.app を持たないコマンドラインツールのデータを守る）
       - Spotlight にも該当するアプリがない
     """
     if spotlight is None:
@@ -217,7 +252,7 @@ def scan_orphans(settings: Settings,
     known = refs.installed_bundle_ids(settings) | refs.launchd_labels(settings)
     cutoff = settings.now - settings.orphan_days * _DAY
     items: list[Item] = []
-    for path, bundle_id in _orphan_candidates(settings):
+    for path, bundle_id in candidates:
         if _is_protected(bundle_id) or not _BUNDLE_ID_RE.match(bundle_id):
             continue
         if refs.is_referenced(bundle_id, known):
@@ -228,9 +263,38 @@ def scan_orphans(settings: Settings,
         if spotlight(bundle_id):
             continue
         items.append(
-            _make_item(settings, "orphans", path, stats[0], stats[1],
+            _make_item(settings, category, path, stats[0], stats[1],
                        f"参照元のアプリなし、{_age_days(settings, stats[1])} 日間更新なし")
         )
+    return items
+
+
+def scan_orphans(settings: Settings,
+                 spotlight: Callable[[str], bool] | None = None) -> list[Item]:
+    """どのアプリからも参照されない設定ファイル（ホスト別の設定、ウインドウ状態を含む）。"""
+    return _scan_unreferenced(settings, "orphans", _orphan_candidates(settings), spotlight)
+
+
+def scan_leftovers(settings: Settings,
+                   spotlight: Callable[[str], bool] | None = None) -> list[Item]:
+    """アンインストール済みとみられるアプリが残したデータ。"""
+    return _scan_unreferenced(settings, "leftovers", _leftover_candidates(settings), spotlight)
+
+
+def scan_launchagents(settings: Settings) -> list[Item]:
+    """~/Library/LaunchAgents のうち、起動先のプログラムが存在しない設定。"""
+    items: list[Item] = []
+    for path in _children(settings.library / "LaunchAgents"):
+        if path.suffix != ".plist" or path.is_symlink() or not path.is_file():
+            continue
+        if _is_protected(path.stem) or not refs.is_broken_agent(path):
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        items.append(_make_item(settings, "launchagents", path, _disk_size(st), st.st_mtime,
+                                "起動先のプログラムが存在しない"))
     return items
 
 
@@ -239,6 +303,8 @@ _SCANNERS: dict[str, Callable[[Settings], list[Item]]] = {
     "temp": scan_temp,
     "caches": scan_caches,
     "orphans": scan_orphans,
+    "launchagents": scan_launchagents,
+    "leftovers": scan_leftovers,
 }
 
 

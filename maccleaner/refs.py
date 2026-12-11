@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import plistlib
 import subprocess
 from pathlib import Path
@@ -49,6 +50,34 @@ def installed_bundle_ids(settings: Settings) -> set[str]:
     return ids
 
 
+def agent_program(plist: dict) -> str | None:
+    """launchd の設定が起動するプログラムのパス。指定がなければ None。"""
+    program = plist.get("Program")
+    if isinstance(program, str) and program:
+        return program
+    arguments = plist.get("ProgramArguments")
+    if isinstance(arguments, list) and arguments and isinstance(arguments[0], str):
+        return arguments[0] or None
+    return None
+
+
+def is_broken_agent(plist_path: Path) -> bool:
+    """起動先のプログラムが存在しない（＝機能しない）launchd の設定か。
+
+    「存在しない」と言い切れる場合だけ True にする。次の場合は判定できないので False:
+      - plist が読めない、起動先の指定がない
+      - 起動先が絶対パスでない（launchd が PATH から探すため、ここでは確かめられない）
+      - 起動先が接続されていない外付けボリューム上にある（つなげば動く可能性がある）
+    """
+    program = agent_program(_read_plist(plist_path))
+    if program is None or not program.startswith("/"):
+        return False
+    parts = Path(program).parts  # ('/', 'Volumes', '<名前>', ...)
+    if len(parts) >= 3 and parts[1] == "Volumes" and not os.path.exists(os.path.join(*parts[:3])):
+        return False
+    return not os.path.exists(program)
+
+
 def launchd_labels(settings: Settings) -> set[str]:
     labels: set[str] = set()
     for root in settings.launchd_dirs or []:
@@ -57,6 +86,9 @@ def launchd_labels(settings: Settings) -> set[str]:
         except OSError:
             continue
         for plist in entries:
+            # 機能しない設定は参照元として数えない（数えると、その設定の残骸がいつまでも残る）
+            if is_broken_agent(plist):
+                continue
             # Label が読めない場合に備え、ファイル名（拡張子なし）も参照元として数える
             labels.add(plist.stem.lower())
             label = _read_plist(plist).get("Label")
