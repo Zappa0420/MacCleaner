@@ -207,7 +207,9 @@ final class TreeTests: XCTestCase {
 
     func testAppPathNamedFindsUniqueAppIncludingSubfolders() throws {
         let fm = FileManager.default
-        let base = fm.temporaryDirectory.appendingPathComponent("maccleaner-test-\(UUID().uuidString)")
+        // 戻り値はリンクをたどった実体のパスなので、比較する側も実体にそろえる
+        let base = fm.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("maccleaner-test-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: base) }
         let system = base.appendingPathComponent("Applications").path
         let user = base.appendingPathComponent("UserApplications").path
@@ -223,5 +225,15 @@ final class TreeTests: XCTestCase {
         XCTAssertNil(Owner.appPath(named: "Inner", roots: roots))  // アプリの中身は探さない
         XCTAssertNil(Owner.appPath(named: "a/b", roots: roots))
         XCTAssertNil(Owner.appPath(named: "", roots: roots))
+
+        // 同じ実体を指すリンクは 1 つとして数え、実体のパスを返す
+        try fm.createSymbolicLink(atPath: "\(user)/Top.app", withDestinationPath: "\(system)/Top.app")
+        XCTAssertEqual(Owner.appPath(named: "Top", roots: roots), "\(system)/Top.app")
+        XCTAssertEqual(Owner.appPath(named: "Top", roots: [user]), "\(system)/Top.app")
+        // 別の実体を指すリンクが混ざると決められない
+        try fm.createDirectory(atPath: "\(base.path)/Elsewhere/Nested.app", withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: "\(user)/Nested.app",
+                                  withDestinationPath: "\(base.path)/Elsewhere/Nested.app")
+        XCTAssertNil(Owner.appPath(named: "Nested", roots: roots))
     }
 }

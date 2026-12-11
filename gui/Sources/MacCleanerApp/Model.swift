@@ -57,7 +57,7 @@ private func resolveOwner(_ key: String) -> Owner.Resolved {
     // の場合も同じアプリにまとめる。その名前の .app が 1 つに決まるときだけ採用する。
     // パスは実体に直し、バンドル ID から解決した場合と同じ識別子になるようにする
     if let path = Owner.appPath(named: key, roots: ["/Applications", NSHomeDirectory() + "/Applications"]) {
-        return resolved(URL(fileURLWithPath: path).resolvingSymlinksInPath())
+        return resolved(URL(fileURLWithPath: path))
     }
     return Owner.Resolved(name: key, appPath: nil)
 }
