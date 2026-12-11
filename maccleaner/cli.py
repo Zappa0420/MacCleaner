@@ -1,0 +1,166 @@
+"""コマンドライン入口。scan は検出のみ、clean は確認のうえゴミ箱へ移す。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Callable, TextIO
+
+from . import __version__
+from .config import CATEGORIES, CATEGORY_LABELS, Settings
+from .runlog import RunLog
+from .scanners import Item, scan
+from .trash import move_many
+
+_PREVIEW_ROWS = 10  # --all を付けないときにカテゴリごとに表示する件数
+
+
+def _format_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} GB"
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="maccleaner",
+        description="macOS の不要ファイルを検出し、確認のうえゴミ箱へ移します。",
+    )
+    parser.add_argument("--version", action="version", version=f"maccleaner {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_common(p: argparse.ArgumentParser) -> None:
+        p.add_argument("-c", "--category", action="append", choices=CATEGORIES,
+                       help="対象カテゴリ（複数指定可。省略時はすべて）")
+        p.add_argument("--log-days", type=int, default=7, help="ログの保持日数（既定 7）")
+        p.add_argument("--tmp-days", type=int, default=3, help="一時ファイルの保持日数（既定 3）")
+        p.add_argument("--cache-days", type=int, default=30, help="キャッシュの保持日数（既定 30）")
+        p.add_argument("--orphan-days", type=int, default=30,
+                       help="未参照の設定ファイルを対象にするまでの日数（既定 30）")
+        p.add_argument("--no-spotlight", action="store_true",
+                       help="Spotlight によるアプリの追加確認を行わない")
+        p.add_argument("--all", action="store_true", help="検出した項目をすべて表示する")
+
+    p_scan = sub.add_parser("scan", help="検出だけを行う（何も変更しない）")
+    add_common(p_scan)
+    p_scan.add_argument("--json", action="store_true", help="結果を JSON で出力する")
+
+    p_clean = sub.add_parser("clean", help="検出した項目を確認のうえゴミ箱へ移す")
+    add_common(p_clean)
+    p_clean.add_argument("-y", "--yes", action="store_true",
+                         help="確認を省略する（定期実行など自動化用）")
+    return parser
+
+
+def _apply_args(settings: Settings, args: argparse.Namespace) -> None:
+    for name in ("log_days", "tmp_days", "cache_days", "orphan_days"):
+        value = getattr(args, name)
+        if value < 1:
+            # 0 日以下を許すと「今使っているファイル」まで対象になるため拒否する
+            raise SystemExit(f"--{name.replace('_', '-')} は 1 以上を指定してください")
+        setattr(settings, name, value)
+    if args.no_spotlight:
+        settings.use_spotlight = False
+
+
+def _print_report(items: list[Item], show_all: bool, out: TextIO) -> None:
+    if not items:
+        print("不要ファイルは見つかりませんでした。", file=out)
+        return
+    for category in CATEGORIES:
+        group = [i for i in items if i.category == category]
+        if not group:
+            continue
+        total = sum(i.size for i in group)
+        print(f"\n■ {CATEGORY_LABELS[category]}: {len(group)} 件 / {_format_size(total)}", file=out)
+        ordered = sorted(group, key=lambda i: i.size, reverse=True)
+        shown = ordered if show_all else ordered[:_PREVIEW_ROWS]
+        for item in shown:
+            print(f"  {_format_size(item.size):>10}  {item.path}  ({item.reason})", file=out)
+        if len(shown) < len(ordered):
+            print(f"  … ほか {len(ordered) - len(shown)} 件（--all ですべて表示）", file=out)
+    print(f"\n合計: {len(items)} 件 / {_format_size(sum(i.size for i in items))}", file=out)
+
+
+def _item_record(item: Item) -> dict:
+    return {"category": item.category, "path": str(item.path), "size": item.size,
+            "reason": item.reason}
+
+
+def main(argv: list[str] | None = None, settings: Settings | None = None,
+         input_fn: Callable[[str], str] = input, out: TextIO | None = None,
+         use_system_trash: bool = True) -> int:
+    out = out or sys.stdout
+    args = _build_parser().parse_args(argv)
+
+    if os.geteuid() == 0:
+        # root では利用者のホームと権限の前提が崩れ、被害範囲も広がるため実行しない
+        print("root では実行できません。通常の利用者で実行してください。", file=sys.stderr)
+        return 2
+
+    settings = settings or Settings()
+    _apply_args(settings, args)
+    categories = tuple(args.category) if args.category else CATEGORIES
+
+    log = RunLog(settings, args.command)
+    try:
+        items = scan(settings, categories)
+        log.write("scan", categories=list(categories), count=len(items),
+                  total_size=sum(i.size for i in items))
+        for item in items:
+            log.write("found", **_item_record(item))
+
+        if args.command == "scan":
+            if args.json:
+                json.dump([_item_record(i) for i in items], out, ensure_ascii=False, indent=2)
+                print(file=out)
+            else:
+                _print_report(items, args.all, out)
+                if log.path:
+                    print(f"実行ログ: {log.path}", file=out)
+                else:
+                    print("注意: 実行ログを作成できませんでした。", file=sys.stderr)
+            return 0
+
+        # ---- clean ----
+        _print_report(items, args.all, out)
+        if not items:
+            return 0
+        if log.path is None:
+            # 監査証跡を残せない状態では削除しない
+            print("実行ログを作成できないため、削除を中止しました。", file=sys.stderr)
+            return 1
+        if not args.yes:
+            try:
+                answer = input_fn(f"\n上記 {len(items)} 件をゴミ箱へ移動しますか？ [y/N]: ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                log.write("cancelled")
+                print("中止しました。何も変更していません。", file=out)
+                return 0
+
+        moved = failed = freed = 0
+        by_path = {item.path: item for item in items}
+        for path, method, error in move_many([i.path for i in items], settings,
+                                             use_system_trash):
+            if error is not None:
+                failed += 1
+                log.write("error", path=str(path), message=error)
+                print(f"失敗: {error}", file=sys.stderr)
+                continue
+            moved += 1
+            freed += by_path[path].size
+            log.write("trashed", method=method, **_item_record(by_path[path]))
+        log.write("done", moved=moved, failed=failed, size=freed)
+        print(f"\nゴミ箱へ移動: {moved} 件 / {_format_size(freed)}"
+              f"（失敗 {failed} 件）。容量はゴミ箱を空にすると解放されます。", file=out)
+        print(f"実行ログ: {log.path}", file=out)
+        return 1 if failed else 0
+    finally:
+        log.close()

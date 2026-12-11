@@ -1,0 +1,212 @@
+"""カテゴリ別の不要ファイル検出。ここでは検出だけを行い、ファイルには一切触れない。"""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from . import refs
+from .config import CATEGORIES, Settings
+
+_DAY = 86400
+
+# Apple 純正のものは、参照元を外から確かめにくいので常に対象外にする
+_PROTECTED_PREFIXES = ("com.apple.", "apple.", "group.com.apple.", "systemgroup.com.apple.",
+                       "org.cups.")
+# キャッシュ・一時ディレクトリ直下で、名前が Apple 接頭辞でなくてもシステムが使うもの
+_PROTECTED_NAMES = {
+    "TemporaryItems",
+    "CloudKit",
+    "Metadata",
+    "GeoServices",
+    "PassKit",
+    "FamilyCircle",
+    "familycircled",
+    "askpermissiond",
+}
+# 逆ドメイン形式（com.example.app のように 3 要素以上）の名前だけをバンドル ID として扱う
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+){2,}$")
+
+
+@dataclass
+class Item:
+    category: str
+    path: Path
+    size: int  # ディスク上の使用量（バイト）
+    mtime: float  # 配下で最も新しい更新時刻
+    reason: str
+
+
+def _is_protected(name: str) -> bool:
+    lowered = name.lower()
+    return name in _PROTECTED_NAMES or lowered.startswith(_PROTECTED_PREFIXES)
+
+
+def _disk_size(st: os.stat_result) -> int:
+    return st.st_blocks * 512
+
+
+def tree_stats(path: Path) -> tuple[int, float] | None:
+    """path 配下の合計サイズと最新の更新時刻を返す。
+
+    シンボリックリンクはたどらない。読めない項目や、ソケット・FIFO など
+    通常ファイル以外が含まれる場合は「使用中かもしれない」ので None を返し、
+    呼び出し側で対象外にする。
+    """
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    mode = st.st_mode
+    if stat.S_ISLNK(mode) or stat.S_ISREG(mode):
+        return _disk_size(st), st.st_mtime
+    if not stat.S_ISDIR(mode):
+        return None
+    total, newest = _disk_size(st), st.st_mtime
+    try:
+        with os.scandir(path) as it:
+            children = [Path(entry.path) for entry in it]
+    except OSError:
+        return None
+    for child in children:
+        sub = tree_stats(child)
+        if sub is None:
+            return None
+        total += sub[0]
+        newest = max(newest, sub[1])
+    return total, newest
+
+
+def _children(directory: Path) -> list[Path]:
+    try:
+        with os.scandir(directory) as it:
+            return sorted(Path(entry.path) for entry in it)
+    except OSError:
+        return []
+
+
+def _age_days(settings: Settings, mtime: float) -> int:
+    return int((settings.now - mtime) // _DAY)
+
+
+def scan_logs(settings: Settings) -> list[Item]:
+    """~/Library/Logs 配下で、log_days 日より古い通常ファイル。ディレクトリ自体は残す。"""
+    root = settings.library / "Logs"
+    cutoff = settings.now - settings.log_days * _DAY
+    items: list[Item] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if not _is_protected(d)]
+        for name in filenames:
+            path = Path(dirpath) / name
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_mtime >= cutoff:
+                continue
+            items.append(
+                Item("logs", path, _disk_size(st), st.st_mtime,
+                     f"{_age_days(settings, st.st_mtime)} 日間更新なし")
+            )
+    return sorted(items, key=lambda i: str(i.path))
+
+
+def _scan_top_level(settings: Settings, category: str, root: Path, days: int,
+                    own_only: bool) -> list[Item]:
+    """root 直下の項目のうち、配下すべてが days 日より古いものを項目単位で検出する。"""
+    cutoff = settings.now - days * _DAY
+    uid = os.getuid()
+    items: list[Item] = []
+    for path in _children(root):
+        if _is_protected(path.name) or path.is_symlink():
+            continue
+        if own_only:
+            try:
+                if os.lstat(path).st_uid != uid:
+                    continue
+            except OSError:
+                continue
+        stats = tree_stats(path)
+        if stats is None or stats[1] >= cutoff:
+            continue
+        items.append(
+            Item(category, path, stats[0], stats[1],
+                 f"{_age_days(settings, stats[1])} 日間更新なし")
+        )
+    return items
+
+
+def scan_temp(settings: Settings) -> list[Item]:
+    """利用者ごとの一時ディレクトリ直下で、tmp_days 日より古い自分の所有物。"""
+    if settings.tmp_dir is None:
+        return []
+    return _scan_top_level(settings, "temp", Path(settings.tmp_dir), settings.tmp_days, True)
+
+
+def scan_caches(settings: Settings) -> list[Item]:
+    """~/Library/Caches 直下で、cache_days 日より古いキャッシュ。"""
+    return _scan_top_level(settings, "caches", settings.library / "Caches",
+                           settings.cache_days, False)
+
+
+def _orphan_candidates(settings: Settings) -> list[tuple[Path, str]]:
+    """(パス, バンドル ID) の候補。設定ファイルと保存されたウインドウ状態を対象にする."""
+    out: list[tuple[Path, str]] = []
+    for path in _children(settings.library / "Preferences"):
+        if path.suffix == ".plist" and not path.is_symlink() and path.is_file():
+            out.append((path, path.stem))
+    for path in _children(settings.library / "Saved Application State"):
+        if path.name.endswith(".savedState") and not path.is_symlink() and path.is_dir():
+            out.append((path, path.name[: -len(".savedState")]))
+    return out
+
+
+def scan_orphans(settings: Settings,
+                 spotlight: Callable[[str], bool] | None = None) -> list[Item]:
+    """インストール済みアプリからも launchd からも参照されない設定ファイル。
+
+    誤検出を避けるため、次のすべてを満たすものだけを対象にする:
+      - 名前が逆ドメイン形式で、Apple 純正ではない
+      - 既知のバンドル ID・launchd Label と（接頭辞を含め）一致しない
+      - orphan_days 日以上更新されていない（.app を持たないコマンドラインツールの設定を守る）
+      - Spotlight にも該当するアプリがない
+    """
+    if spotlight is None:
+        spotlight = refs.spotlight_has_app if settings.use_spotlight else (lambda _id: False)
+    known = refs.installed_bundle_ids(settings) | refs.launchd_labels(settings)
+    cutoff = settings.now - settings.orphan_days * _DAY
+    items: list[Item] = []
+    for path, bundle_id in _orphan_candidates(settings):
+        if _is_protected(bundle_id) or not _BUNDLE_ID_RE.match(bundle_id):
+            continue
+        if refs.is_referenced(bundle_id, known):
+            continue
+        stats = tree_stats(path)
+        if stats is None or stats[1] >= cutoff:
+            continue
+        if spotlight(bundle_id):
+            continue
+        items.append(
+            Item("orphans", path, stats[0], stats[1],
+                 f"参照元のアプリなし、{_age_days(settings, stats[1])} 日間更新なし")
+        )
+    return items
+
+
+_SCANNERS: dict[str, Callable[[Settings], list[Item]]] = {
+    "logs": scan_logs,
+    "temp": scan_temp,
+    "caches": scan_caches,
+    "orphans": scan_orphans,
+}
+
+
+def scan(settings: Settings, categories: tuple[str, ...] = CATEGORIES) -> list[Item]:
+    items: list[Item] = []
+    for category in categories:
+        items.extend(_SCANNERS[category](settings))
+    return items

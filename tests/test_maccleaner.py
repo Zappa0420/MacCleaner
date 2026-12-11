@@ -1,0 +1,251 @@
+"""一時ディレクトリ上の擬似ホームを使ったテスト。実際のホームには触れない。"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import plistlib
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from maccleaner import scanners
+from maccleaner.cli import main
+from maccleaner.config import Settings
+from maccleaner.refs import is_referenced
+from maccleaner.trash import TrashError, ensure_allowed, move_to_trash
+
+DAY = 86400
+
+
+def make_file(path: Path, age_days: float, content: bytes = b"x" * 100) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    stamp = time.time() - age_days * DAY
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def age_tree(path: Path, age_days: float) -> None:
+    """ディレクトリ配下すべての更新時刻を古くする（作成時に親の時刻が新しくなるため）。"""
+    stamp = time.time() - age_days * DAY
+    for dirpath, _dirs, files in os.walk(path, topdown=False):
+        for name in files:
+            os.utime(Path(dirpath) / name, (stamp, stamp))
+        os.utime(dirpath, (stamp, stamp))
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        # macOS の /var → /private/var のリンクを解決しておく
+        self.root = Path(os.path.realpath(self._tmp.name))
+        self.home = self.root / "home"
+        self.lib = self.home / "Library"
+        for sub in ("Logs", "Caches", "Preferences", "Saved Application State", "LaunchAgents"):
+            (self.lib / sub).mkdir(parents=True)
+        self.tmp = self.root / "T"
+        self.tmp.mkdir()
+        self.apps = self.root / "Applications"
+        self.apps.mkdir()
+        self.settings = Settings(
+            home=self.home,
+            tmp_dir=self.tmp,
+            app_dirs=[self.apps],
+            launchd_dirs=[self.lib / "LaunchAgents"],
+            use_spotlight=False,
+        )
+
+    def add_app(self, name: str, bundle_id: str, parent: Path | None = None) -> None:
+        info = (parent or self.apps) / f"{name}.app" / "Contents/Info.plist"
+        info.parent.mkdir(parents=True)
+        with open(info, "wb") as fh:
+            plistlib.dump({"CFBundleIdentifier": bundle_id}, fh)
+
+    def paths(self, items) -> set[str]:
+        return {str(i.path.relative_to(self.root)) for i in items}
+
+    def run_cli(self, *argv, answer: str | None = None):
+        out = io.StringIO()
+        prompts: list[str] = []
+
+        def fake_input(prompt: str) -> str:
+            prompts.append(prompt)
+            if answer is None:
+                raise AssertionError("確認プロンプトは呼ばれないはず")
+            return answer
+
+        code = main(list(argv), settings=self.settings, input_fn=fake_input, out=out,
+                    use_system_trash=False)
+        return code, out.getvalue(), prompts
+
+
+class ScanTests(Base):
+    def test_logs_only_old_regular_files(self) -> None:
+        make_file(self.lib / "Logs/old.log", 10)
+        make_file(self.lib / "Logs/App/older.log", 30)
+        make_file(self.lib / "Logs/new.log", 1)
+        os.symlink(self.lib / "Logs/old.log", self.lib / "Logs/link.log")
+        found = self.paths(scanners.scan_logs(self.settings))
+        self.assertEqual(found, {"home/Library/Logs/old.log", "home/Library/Logs/App/older.log"})
+
+    def test_temp_uses_newest_mtime_and_skips_protected(self) -> None:
+        make_file(self.tmp / "stale/a.bin", 10)
+        age_tree(self.tmp / "stale", 10)
+        make_file(self.tmp / "mixed/old.bin", 10)
+        make_file(self.tmp / "mixed/new.bin", 0)
+        make_file(self.tmp / "com.apple.launchd.abc/file", 10)
+        age_tree(self.tmp / "com.apple.launchd.abc", 10)
+        make_file(self.tmp / "TemporaryItems/file", 10)
+        age_tree(self.tmp / "TemporaryItems", 10)
+        self.assertEqual(self.paths(scanners.scan_temp(self.settings)), {"T/stale"})
+
+    def test_temp_skips_tree_with_special_file(self) -> None:
+        # FIFO やソケットを含むディレクトリは使用中の可能性があるため対象外
+        make_file(self.tmp / "svc/data", 10)
+        os.mkfifo(self.tmp / "svc/pipe")
+        age_tree(self.tmp / "svc", 10)
+        self.assertEqual(scanners.scan_temp(self.settings), [])
+
+    def test_caches_age_threshold(self) -> None:
+        make_file(self.lib / "Caches/com.example.old/data", 60)
+        age_tree(self.lib / "Caches/com.example.old", 60)
+        make_file(self.lib / "Caches/com.example.recent/data", 5)
+        make_file(self.lib / "Caches/com.apple.Safari/data", 60)
+        age_tree(self.lib / "Caches/com.apple.Safari", 60)
+        self.assertEqual(self.paths(scanners.scan_caches(self.settings)),
+                         {"home/Library/Caches/com.example.old"})
+
+    def test_orphans_excludes_referenced(self) -> None:
+        prefs = self.lib / "Preferences"
+        self.add_app("Installed", "com.example.Installed")
+        self.add_app("Nested", "com.vendor.nested", parent=self.apps / "Vendor")
+        with open(self.lib / "LaunchAgents/agent.plist", "wb") as fh:
+            plistlib.dump({"Label": "org.daemon.service"}, fh)
+
+        make_file(prefs / "com.gone.app.plist", 90)               # 未参照 → 検出
+        make_file(prefs / "com.example.installed.plist", 90)      # アプリあり（大文字小文字違い）
+        make_file(prefs / "com.example.Installed.helper.plist", 90)  # 接頭辞一致
+        make_file(prefs / "com.vendor.nested.plist", 90)          # 下の階層のアプリ
+        make_file(prefs / "org.daemon.service.plist", 90)         # launchd Label
+        make_file(prefs / "com.gone.recent.plist", 3)             # 最近更新
+        make_file(prefs / "com.apple.finder.plist", 90)           # Apple 純正
+        make_file(prefs / "loginwindow.plist", 90)                # 逆ドメイン形式でない
+        make_file(self.lib / "Saved Application State/com.gone.app.savedState/w.plist", 90)
+        age_tree(self.lib / "Saved Application State/com.gone.app.savedState", 90)
+
+        found = self.paths(scanners.scan_orphans(self.settings))
+        self.assertEqual(found, {
+            "home/Library/Preferences/com.gone.app.plist",
+            "home/Library/Saved Application State/com.gone.app.savedState",
+        })
+
+    def test_orphans_spotlight_hit_is_kept(self) -> None:
+        make_file(self.lib / "Preferences/com.gone.app.plist", 90)
+        self.assertEqual(scanners.scan_orphans(self.settings, spotlight=lambda _id: True), [])
+
+    def test_is_referenced_prefix_and_vendor(self) -> None:
+        known = {"com.example.app"}
+        self.assertTrue(is_referenced("com.example.app.Helper", known))
+        self.assertTrue(is_referenced("com.example", known))
+        # 同じベンダーのアプリが残っていれば参照ありとして残す
+        self.assertTrue(is_referenced("com.example.other", known))
+        self.assertFalse(is_referenced("com.sample.app", known))
+        self.assertFalse(is_referenced("com.examples.app", known))
+
+
+class TrashTests(Base):
+    def test_rejects_outside_allowed_roots(self) -> None:
+        outside = make_file(self.home / "Documents/keep.txt", 90)
+        with self.assertRaises(TrashError):
+            move_to_trash(outside, self.settings, use_system_trash=False)
+        self.assertTrue(outside.exists())
+        with self.assertRaises(TrashError):
+            ensure_allowed(self.lib / "Caches", self.settings)  # 許可された場所そのもの
+
+    def test_rejects_symlinked_parent_escape(self) -> None:
+        target = make_file(self.home / "Documents/keep.txt", 90)
+        os.symlink(self.home / "Documents", self.lib / "Caches/link")
+        with self.assertRaises(TrashError):
+            move_to_trash(self.lib / "Caches/link/keep.txt", self.settings,
+                          use_system_trash=False)
+        self.assertTrue(target.exists())
+
+    def test_moves_into_trash_without_overwriting(self) -> None:
+        make_file(self.home / ".Trash/old.log", 1, b"existing")
+        src = make_file(self.lib / "Logs/old.log", 10, b"new")
+        move_to_trash(src, self.settings, use_system_trash=False)
+        self.assertFalse(src.exists())
+        self.assertEqual((self.home / ".Trash/old.log").read_bytes(), b"existing")
+        self.assertEqual((self.home / ".Trash/old 1.log").read_bytes(), b"new")
+
+
+class CliTests(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        self.old_log = make_file(self.lib / "Logs/old.log", 10)
+        self.orphan = make_file(self.lib / "Preferences/com.gone.app.plist", 90)
+
+    def logs(self) -> list[dict]:
+        records = []
+        for path in sorted(self.settings.log_dir.glob("*.jsonl")):
+            records += [json.loads(line) for line in path.read_text().splitlines()]
+        return records
+
+    def test_scan_changes_nothing_and_logs(self) -> None:
+        code, out, _ = self.run_cli("scan")
+        self.assertEqual(code, 0)
+        self.assertIn("ログファイル: 1 件", out)
+        self.assertIn("参照されない設定ファイル: 1 件", out)
+        self.assertTrue(self.old_log.exists() and self.orphan.exists())
+        self.assertFalse((self.home / ".Trash").exists())
+        self.assertEqual([r["event"] for r in self.logs()], ["scan", "found", "found"])
+
+    def test_scan_json_and_category_filter(self) -> None:
+        code, out, _ = self.run_cli("scan", "--json", "-c", "logs")
+        self.assertEqual(code, 0)
+        self.assertEqual([r["category"] for r in json.loads(out)], ["logs"])
+
+    def test_clean_declined_keeps_files(self) -> None:
+        code, out, prompts = self.run_cli("clean", answer="n")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("中止しました", out)
+        self.assertTrue(self.old_log.exists() and self.orphan.exists())
+
+    def test_clean_confirmed_moves_to_trash(self) -> None:
+        code, _out, prompts = self.run_cli("clean", answer="y")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(prompts), 1)
+        self.assertFalse(self.old_log.exists() or self.orphan.exists())
+        trash = {p.name for p in (self.home / ".Trash").iterdir()}
+        self.assertEqual(trash, {"old.log", "com.gone.app.plist"})
+        events = [r["event"] for r in self.logs()]
+        self.assertEqual(events.count("trashed"), 2)
+        self.assertEqual(events[-1], "done")
+
+    def test_clean_yes_skips_prompt(self) -> None:
+        code, _out, prompts = self.run_cli("clean", "--yes")
+        self.assertEqual(code, 0)
+        self.assertEqual(prompts, [])
+        self.assertFalse(self.old_log.exists())
+
+    def test_clean_without_log_aborts(self) -> None:
+        # ログ置き場をファイルで塞ぎ、ログを作れない状態にする
+        blocker = self.home / ".local"
+        blocker.write_text("not a directory")
+        code, _out, prompts = self.run_cli("clean", "--yes")
+        self.assertEqual(code, 1)
+        self.assertEqual(prompts, [])
+        self.assertTrue(self.old_log.exists() and self.orphan.exists())
+
+    def test_rejects_non_positive_days(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_cli("scan", "--log-days", "0")
+
+
+if __name__ == "__main__":
+    unittest.main()

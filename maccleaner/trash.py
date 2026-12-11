@@ -1,0 +1,113 @@
+"""ゴミ箱への移動。完全削除（unlink / rmtree）はこのツールでは行わない。"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from .config import Settings
+
+SYSTEM_TRASH = Path("/usr/bin/trash")  # macOS 14 以降に付属
+
+
+class TrashError(Exception):
+    pass
+
+
+def ensure_allowed(path: Path, settings: Settings) -> None:
+    """path が削除を認めた場所の配下にあることを確かめる（最後の安全弁）。
+
+    親ディレクトリのシンボリックリンクを解決したうえで比較し、リンク経由で
+    許可範囲の外へ出ることを防ぐ。許可された場所そのものも移動させない。
+    """
+    if not path.is_absolute():
+        raise TrashError(f"絶対パスではありません: {path}")
+    real = Path(os.path.realpath(path.parent)) / path.name
+    for root in settings.allowed_roots():
+        real_root = Path(os.path.realpath(root))
+        if real != real_root and real_root in real.parents:
+            return
+    raise TrashError(f"許可された場所の外にあるため移動しません: {path}")
+
+
+def _unique_destination(trash_dir: Path, name: str) -> Path:
+    dest = trash_dir / name
+    counter = 1
+    while os.path.lexists(dest):
+        stem, suffix = os.path.splitext(name)
+        dest = trash_dir / f"{stem} {counter}{suffix}"
+        counter += 1
+    return dest
+
+
+_BATCH = 100  # trash コマンド 1 回に渡す件数（件数が多いときの起動回数を抑える）
+
+
+def _move_direct(path: Path, settings: Settings) -> str:
+    """~/.Trash へ直接移動する（同名があれば連番を付け、上書きしない）。"""
+    trash_dir = settings.trash_dir
+    try:
+        trash_dir.mkdir(mode=0o700, exist_ok=True)
+        dest = _unique_destination(trash_dir, path.name)
+        shutil.move(str(path), str(dest))
+    except OSError as exc:
+        raise TrashError(f"ゴミ箱へ移動できませんでした: {path} ({exc})") from exc
+    return f"moved:{dest}"
+
+
+def _check(path: Path, settings: Settings) -> None:
+    ensure_allowed(path, settings)
+    if not os.path.lexists(path):
+        raise TrashError(f"すでに存在しません: {path}")
+
+
+def move_many(paths: list[Path], settings: Settings,
+              use_system_trash: bool = True) -> list[tuple[Path, str | None, str | None]]:
+    """paths をゴミ箱へ移し、(パス, 方法, エラー) を入力順に返す。
+
+    付属の trash コマンド（Finder と同じ扱いになる）があればまとめて渡し、
+    成否は「元の場所から消えたか」で 1 件ずつ確かめる。なければ ~/.Trash へ直接移す。
+    """
+    results: dict[Path, tuple[str | None, str | None]] = {}
+    valid: list[Path] = []
+    for path in paths:
+        try:
+            _check(path, settings)
+            valid.append(path)
+        except TrashError as exc:
+            results[path] = (None, str(exc))
+
+    if use_system_trash and SYSTEM_TRASH.exists():
+        for start in range(0, len(valid), _BATCH):
+            chunk = valid[start:start + _BATCH]
+            detail = ""
+            try:
+                # 渡すのは検査済みの絶対パスだけなので、オプションと取り違えられることはない
+                # （trash コマンドは "--" を区切りとして扱わず、ファイル名とみなす）
+                subprocess.run([str(SYSTEM_TRASH), *map(str, chunk)],
+                               capture_output=True, text=True, timeout=600)
+            except (OSError, subprocess.SubprocessError) as exc:
+                detail = f"({exc})"
+            for path in chunk:
+                if os.path.lexists(path):
+                    results[path] = (None, f"ゴミ箱へ移動できませんでした: {path} {detail}".rstrip())
+                else:
+                    results[path] = ("trash", None)
+    else:
+        for path in valid:
+            try:
+                results[path] = (_move_direct(path, settings), None)
+            except TrashError as exc:
+                results[path] = (None, str(exc))
+    return [(path, *results[path]) for path in paths]
+
+
+def move_to_trash(path: Path, settings: Settings, use_system_trash: bool = True) -> str:
+    """path を 1 件ゴミ箱へ移し、使った方法の説明を返す。失敗時は TrashError。"""
+    _check(path, settings)
+    (_path, method, error), = move_many([path], settings, use_system_trash)
+    if error is not None:
+        raise TrashError(error)
+    return method or ""
