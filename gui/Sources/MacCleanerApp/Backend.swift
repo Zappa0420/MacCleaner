@@ -9,6 +9,13 @@ struct Backend {
         let size: Int
         let mtime: Double
         let reason: String
+        let risk: String?
+        let riskNote: String?
+
+        enum CodingKeys: String, CodingKey {
+            case category, path, size, mtime, reason, risk
+            case riskNote = "risk_note"
+        }
     }
 
     struct CleanError: Decodable {

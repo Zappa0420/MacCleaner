@@ -11,7 +11,7 @@ from typing import Callable, TextIO
 from . import __version__
 from .config import CATEGORIES, CATEGORY_LABELS, Settings
 from .runlog import RunLog
-from .scanners import Item, scan
+from .scanners import RISK_LABELS, Item, scan
 from .trash import move_many
 
 _PREVIEW_ROWS = 10  # --all を付けないときにカテゴリごとに表示する件数
@@ -84,7 +84,8 @@ def _print_report(items: list[Item], show_all: bool, out: TextIO) -> None:
         ordered = sorted(group, key=lambda i: i.size, reverse=True)
         shown = ordered if show_all else ordered[:_PREVIEW_ROWS]
         for item in shown:
-            print(f"  {_format_size(item.size):>10}  {item.path}  ({item.reason})", file=out)
+            print(f"  {_format_size(item.size):>10}  [{RISK_LABELS[item.risk]}] {item.path}"
+                  f"  ({item.reason})", file=out)
         if len(shown) < len(ordered):
             print(f"  … ほか {len(ordered) - len(shown)} 件（--all ですべて表示）", file=out)
     print(f"\n合計: {len(items)} 件 / {_format_size(sum(i.size for i in items))}", file=out)
@@ -92,7 +93,8 @@ def _print_report(items: list[Item], show_all: bool, out: TextIO) -> None:
 
 def _item_record(item: Item) -> dict:
     return {"category": item.category, "path": str(item.path), "size": item.size,
-            "mtime": item.mtime, "reason": item.reason}
+            "mtime": item.mtime, "reason": item.reason, "risk": item.risk,
+            "risk_note": item.risk_note}
 
 
 def _read_selection(stdin: TextIO) -> set[str]:

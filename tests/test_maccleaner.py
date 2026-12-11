@@ -143,6 +143,27 @@ class ScanTests(Base):
             "home/Library/Saved Application State/com.gone.app.savedState",
         })
 
+    def test_risk_levels(self) -> None:
+        make_file(self.lib / "Logs/old.log", 10)
+        make_file(self.lib / "Caches/com.example.old/data", 60)
+        age_tree(self.lib / "Caches/com.example.old", 60)
+        make_file(self.tmp / "recent.bin", 4)     # 一時ファイルは古さにかかわらず「判断できない」
+        make_file(self.tmp / "ancient.bin", 20)
+        make_file(self.lib / "Preferences/com.gone.app.plist", 90)  # 設定 → 悪影響の可能性
+        make_file(self.lib / "Saved Application State/com.gone.app.savedState/w.plist", 90)
+        age_tree(self.lib / "Saved Application State/com.gone.app.savedState", 90)
+
+        risks = {i.path.name: i.risk for i in scanners.scan(self.settings)}
+        self.assertEqual(risks, {
+            "old.log": scanners.RISK_SAFE,
+            "com.example.old": scanners.RISK_SAFE,
+            "recent.bin": scanners.RISK_UNKNOWN,
+            "ancient.bin": scanners.RISK_UNKNOWN,
+            "com.gone.app.plist": scanners.RISK_CAUTION,
+            "com.gone.app.savedState": scanners.RISK_SAFE,
+        })
+        self.assertTrue(all(i.risk_note for i in scanners.scan(self.settings)))
+
     def test_orphans_spotlight_hit_is_kept(self) -> None:
         make_file(self.lib / "Preferences/com.gone.app.plist", 90)
         self.assertEqual(scanners.scan_orphans(self.settings, spotlight=lambda _id: True), [])
@@ -208,6 +229,7 @@ class CliTests(Base):
         code, out, _ = self.run_cli("scan", "--json", "-c", "logs")
         self.assertEqual(code, 0)
         self.assertEqual([r["category"] for r in json.loads(out)], ["logs"])
+        self.assertEqual(json.loads(out)[0]["risk"], "safe")
 
     def test_clean_declined_keeps_files(self) -> None:
         code, out, prompts = self.run_cli("clean", answer="n")
