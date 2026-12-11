@@ -104,7 +104,7 @@ struct OutlineTable: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuItemValidation {
         private let model: Model
         weak var outline: NSOutlineView?
         private var roots: [Item] = []
@@ -324,6 +324,16 @@ struct OutlineTable: NSViewRepresentable {
             return rows.compactMap { (outline.item(atRow: $0) as? Item)?.node }
         }
 
+        /// メニュー項目を使えるかどうか。対象の行がなければすべて無効にし、
+        /// 「Finder で表示」はパスを持つ行（グループ以外）があるときだけ有効にする。
+        func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+            let nodes = targets()
+            if menuItem.action == #selector(revealTargets) {
+                return nodes.contains { !$0.path.isEmpty }
+            }
+            return !nodes.isEmpty
+        }
+
         @objc private func checkTargets() {
             // フォルダの行を選んだ場合は、配下の検出項目すべてが対象になる
             model.setChecked(targets().flatMap(\.leafIDs), true)
@@ -384,6 +394,9 @@ private final class NameCell: NSTableCellView {
         icon.image = image
         self.toolTip = toolTip
         self.onToggle = onToggle
+        // チェックボックスには見える題名がないので、読み上げ用に対象の名前を付ける。
+        // 状態（オン・オフ・一部）はボタンの値として読み上げられる
+        check.setAccessibilityLabel("\(title) を削除の対象にする")
         setCheck(state)
     }
 
