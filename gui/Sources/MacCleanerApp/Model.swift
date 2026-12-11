@@ -181,20 +181,23 @@ final class Model: ObservableObject {
         }
     }
 
-    func moveCheckedToTrash() {
+    /// チェックした項目をゴミ箱へ移す。permanent が true なら、ゴミ箱へ移さず完全に消去する。
+    func removeChecked(permanent: Bool) {
         guard busy == nil, !checked.isEmpty else { return }
         let paths = Array(checked)
-        busy = "ゴミ箱へ移動中…"
+        busy = permanent ? "消去中…" : "ゴミ箱へ移動中…"
         Task {
             var message: String
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try Backend.clean(paths: paths)
+                    try Backend.clean(paths: paths, permanent: permanent)
                 }.value
                 let size = ByteCountFormatter.string(fromByteCount: Int64(result.size), countStyle: .file)
-                message = "\(result.moved) 件（\(size)）をゴミ箱へ移動しました。"
+                message = permanent
+                    ? "\(result.moved) 件（\(size)）を消去しました。"
+                    : "\(result.moved) 件（\(size)）をゴミ箱へ移動しました。"
                 if result.failed > 0 {
-                    message += "\n\(result.failed) 件は移動できませんでした。"
+                    message += "\n\(result.failed) 件は処理できませんでした。"
                     if let first = result.errors.first { message += "\n例: \(first.message)" }
                 }
                 if let log = result.log { message += "\n\n実行ログ: \(log)" }

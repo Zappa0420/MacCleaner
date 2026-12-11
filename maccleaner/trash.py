@@ -1,9 +1,13 @@
-"""ゴミ箱への移動。完全削除（unlink / rmtree）はこのツールでは行わない。"""
+"""ゴミ箱への移動と、利用者が明示的に選んだ場合の完全な消去。
+
+どちらも同じ検査（ensure_allowed）を通ったパスだけを対象にする。
+"""
 
 from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -102,6 +106,37 @@ def move_many(paths: list[Path], settings: Settings,
             except TrashError as exc:
                 results[path] = (None, str(exc))
     return [(path, *results[path]) for path in paths]
+
+
+def _delete(path: Path) -> None:
+    """path を完全に消去する。シンボリックリンクはリンク自体だけを消し、先はたどらない。"""
+    try:
+        # lstat なので、ディレクトリを指すリンクはディレクトリとは判定されない
+        if stat.S_ISDIR(os.lstat(path).st_mode):
+            # rmtree は配下のリンクをたどらず、path 自体がリンクなら拒否する
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    except OSError as exc:
+        raise TrashError(f"消去できませんでした: {path} ({exc})") from exc
+
+
+def delete_many(paths: list[Path], settings: Settings) -> list[tuple[Path, str | None, str | None]]:
+    """paths を完全に消去し、(パス, 方法, エラー) を入力順に返す。元には戻せない。
+
+    ゴミ箱への移動と同じ検査を 1 件ずつ、消す直前に行う。途中で失敗した項目は
+    エラーとして返し、残りの項目の処理は続ける。
+    """
+    results: list[tuple[Path, str | None, str | None]] = []
+    for path in paths:
+        try:
+            _check(path, settings)
+            _delete(path)
+        except TrashError as exc:
+            results.append((path, None, str(exc)))
+        else:
+            results.append((path, "deleted", None))
+    return results
 
 
 def move_to_trash(path: Path, settings: Settings, use_system_trash: bool = True) -> str:

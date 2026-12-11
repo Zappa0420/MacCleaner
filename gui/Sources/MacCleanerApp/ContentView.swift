@@ -8,7 +8,8 @@ private func formatSize(_ size: Int) -> String {
 
 struct ContentView: View {
     @StateObject private var model = Model()
-    @State private var confirming = false
+    @State private var confirming = false  // ゴミ箱へ移動の確認
+    @State private var confirmingDelete = false  // 今すぐ消去の確認
 
     var body: some View {
         NavigationSplitView {
@@ -45,12 +46,24 @@ struct ContentView: View {
             "チェックした \(model.checked.count) 件（\(formatSize(model.checkedSize))）をゴミ箱へ移動しますか？",
             isPresented: $confirming
         ) {
-            Button("ゴミ箱へ移動", role: .destructive) { model.moveCheckedToTrash() }
+            Button("ゴミ箱へ移動", role: .destructive) { model.removeChecked(permanent: false) }
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text(model.checkedRiskyCount > 0
                  ? "「問題なし」以外の項目が \(model.checkedRiskyCount) 件含まれています。\n完全には削除しません。ゴミ箱から元に戻せます。"
                  : "完全には削除しません。ゴミ箱から元に戻せます。")
+        }
+        // 消去は元に戻せないので、移動とは別の確認にして、その旨をはっきり示す
+        .alert(
+            "チェックした \(model.checked.count) 件（\(formatSize(model.checkedSize))）を今すぐ消去しますか？",
+            isPresented: $confirmingDelete
+        ) {
+            Button("消去する", role: .destructive) { model.removeChecked(permanent: true) }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text(model.checkedRiskyCount > 0
+                 ? "ゴミ箱には入らず、元に戻せません。\n「問題なし」以外の項目が \(model.checkedRiskyCount) 件含まれています。"
+                 : "ゴミ箱には入らず、元に戻せません。")
         }
         .alert("MacCleaner", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("OK") { model.alert = nil }
@@ -114,6 +127,9 @@ struct ContentView: View {
             Text("チェック: \(model.checked.count) 件 / \(formatSize(model.checkedSize))")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+            Button("今すぐ消去…", role: .destructive) { confirmingDelete = true }
+                .disabled(model.checked.isEmpty || model.busy != nil)
+                .help("ゴミ箱へ移さず、完全に消去します（元に戻せません）")
             Button("ゴミ箱へ移動…") { confirming = true }
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(model.checked.isEmpty || model.busy != nil)

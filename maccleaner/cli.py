@@ -12,7 +12,7 @@ from . import __version__
 from .config import CATEGORIES, CATEGORY_LABELS, Settings
 from .runlog import RunLog
 from .scanners import RISK_LABELS, Item, scan
-from .trash import move_many
+from .trash import delete_many, move_many
 
 _PREVIEW_ROWS = 10  # --all を付けないときにカテゴリごとに表示する件数
 
@@ -54,6 +54,8 @@ def _build_parser() -> argparse.ArgumentParser:
     add_common(p_clean)
     p_clean.add_argument("-y", "--yes", action="store_true",
                          help="確認を省略する（定期実行など自動化用）")
+    p_clean.add_argument("--permanent", action="store_true",
+                         help="ゴミ箱へ移さず、今すぐ完全に消去する（元に戻せません）")
     p_clean.add_argument("--select-stdin", action="store_true",
                          help="標準入力の JSON 配列にあるパスだけを対象にする（GUI 用。--yes が必要）")
     p_clean.add_argument("--json", action="store_true", help="結果を JSON で出力する")
@@ -157,7 +159,8 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
 
         # ---- clean ----
         as_json = args.json
-        errors = [{"path": p, "message": "現在は削除対象として検出されないため、移動しませんでした"}
+        permanent = args.permanent
+        errors = [{"path": p, "message": "現在は削除対象として検出されないため、処理しませんでした"}
                   for p in skipped]
         for entry in errors:
             log.write("skipped", **entry)
@@ -166,6 +169,7 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
         if not items:
             if as_json:
                 json.dump({"moved": 0, "failed": len(errors), "size": 0, "errors": errors,
+                           "permanent": permanent,
                            "log": str(log.path) if log.path else None}, out, ensure_ascii=False)
                 print(file=out)
             return 1 if errors else 0
@@ -175,7 +179,10 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             return 1
         if not args.yes:
             try:
-                answer = input_fn(f"\n上記 {len(items)} 件をゴミ箱へ移動しますか？ [y/N]: ")
+                question = (f"\n上記 {len(items)} 件を完全に消去しますか？元に戻せません [y/N]: "
+                            if permanent else
+                            f"\n上記 {len(items)} 件をゴミ箱へ移動しますか？ [y/N]: ")
+                answer = input_fn(question)
             except EOFError:
                 answer = ""
             if answer.strip().lower() not in ("y", "yes"):
@@ -185,8 +192,10 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
 
         moved = failed = freed = 0
         by_path = {item.path: item for item in items}
-        for path, method, error in move_many([i.path for i in items], settings,
-                                             use_system_trash):
+        paths = [i.path for i in items]
+        results = (delete_many(paths, settings) if permanent
+                   else move_many(paths, settings, use_system_trash))
+        for path, method, error in results:
             if error is not None:
                 failed += 1
                 log.write("error", path=str(path), message=error)
@@ -196,13 +205,18 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
                 continue
             moved += 1
             freed += by_path[path].size
-            log.write("trashed", method=method, **_item_record(by_path[path]))
+            log.write("deleted" if permanent else "trashed", method=method,
+                      **_item_record(by_path[path]))
         failed += len(skipped)
-        log.write("done", moved=moved, failed=failed, size=freed)
+        log.write("done", moved=moved, failed=failed, size=freed, permanent=permanent)
         if as_json:
+            # moved は処理できた件数（ゴミ箱への移動、または消去）
             json.dump({"moved": moved, "failed": failed, "size": freed, "errors": errors,
-                       "log": str(log.path)}, out, ensure_ascii=False)
+                       "permanent": permanent, "log": str(log.path)}, out, ensure_ascii=False)
             print(file=out)
+        elif permanent:
+            print(f"\n消去: {moved} 件 / {_format_size(freed)}（失敗 {failed} 件）。", file=out)
+            print(f"実行ログ: {log.path}", file=out)
         else:
             print(f"\nゴミ箱へ移動: {moved} 件 / {_format_size(freed)}"
                   f"（失敗 {failed} 件）。容量はゴミ箱を空にすると解放されます。", file=out)

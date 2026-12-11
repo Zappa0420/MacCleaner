@@ -16,7 +16,7 @@ from maccleaner import scanners
 from maccleaner.cli import main
 from maccleaner.config import Settings
 from maccleaner.refs import is_referenced
-from maccleaner.trash import TrashError, ensure_allowed, move_to_trash
+from maccleaner.trash import TrashError, delete_many, ensure_allowed, move_to_trash
 
 DAY = 86400
 
@@ -329,6 +329,53 @@ class TrashTests(Base):
         self.assertEqual((self.home / ".Trash/old 1.log").read_bytes(), b"new")
 
 
+class DeleteTests(Base):
+    def test_deletes_files_and_directories_without_trash(self) -> None:
+        log = make_file(self.lib / "Logs/old.log", 10)
+        cache = make_file(self.lib / "Caches/com.example.old/sub/data", 60).parent.parent
+        results = delete_many([log, cache], self.settings)
+        self.assertEqual([(m, e) for _p, m, e in results], [("deleted", None)] * 2)
+        self.assertFalse(log.exists() or cache.exists())
+        self.assertFalse((self.home / ".Trash").exists())
+
+    def test_rejects_outside_allowed_roots_and_continues(self) -> None:
+        outside = make_file(self.home / "Documents/keep.txt", 90)
+        log = make_file(self.lib / "Logs/old.log", 10)
+        results = delete_many([outside, self.lib / "Caches", log], self.settings)
+        self.assertEqual([m for _p, m, _e in results], [None, None, "deleted"])
+        self.assertTrue(outside.exists() and (self.lib / "Caches").is_dir())
+        self.assertFalse(log.exists())
+
+    def test_symlink_is_removed_but_target_kept(self) -> None:
+        # 項目がリンクなら、消すのはリンクだけ。リンク先（許可範囲の外）は残す
+        target_dir = self.home / "Documents"
+        target_file = make_file(target_dir / "keep.txt", 90)
+        dir_link = self.lib / "Caches/dirlink"
+        file_link = self.lib / "Logs/filelink.log"
+        os.symlink(target_dir, dir_link)
+        os.symlink(target_file, file_link)
+        results = delete_many([dir_link, file_link], self.settings)
+        self.assertEqual([m for _p, m, _e in results], ["deleted", "deleted"])
+        self.assertFalse(os.path.lexists(dir_link) or os.path.lexists(file_link))
+        self.assertTrue(target_file.exists())
+
+    def test_links_inside_directory_are_not_followed(self) -> None:
+        target = make_file(self.home / "Documents/keep.txt", 90)
+        cache = self.lib / "Caches/com.example.old"
+        make_file(cache / "data", 60)
+        os.symlink(self.home / "Documents", cache / "link-to-documents")
+        delete_many([cache], self.settings)
+        self.assertFalse(cache.exists())
+        self.assertTrue(target.exists())
+
+    def test_symlinked_parent_escape_is_rejected(self) -> None:
+        target = make_file(self.home / "Documents/keep.txt", 90)
+        os.symlink(self.home / "Documents", self.lib / "Caches/link")
+        results = delete_many([self.lib / "Caches/link/keep.txt"], self.settings)
+        self.assertIsNone(results[0][1])
+        self.assertTrue(target.exists())
+
+
 class CliTests(Base):
     def setUp(self) -> None:
         super().setUp()
@@ -417,6 +464,40 @@ class CliTests(Base):
         with self.assertRaises(SystemExit):
             self.run_select([str(self.old_log)])
         self.assertTrue(self.old_log.exists())
+
+    def test_clean_permanent_confirmed_deletes(self) -> None:
+        code, out, prompts = self.run_cli("clean", "--permanent", answer="y")
+        self.assertEqual(code, 0)
+        self.assertIn("元に戻せません", prompts[0])
+        self.assertIn("消去: 2 件", out)
+        self.assertFalse(self.old_log.exists() or self.orphan.exists())
+        self.assertFalse((self.home / ".Trash").exists())  # ゴミ箱には入らない
+        records = self.logs()
+        self.assertEqual([r["event"] for r in records].count("deleted"), 2)
+        self.assertTrue(records[-1]["permanent"])
+
+    def test_clean_permanent_declined_keeps_files(self) -> None:
+        code, out, prompts = self.run_cli("clean", "--permanent", answer="")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("中止しました", out)
+        self.assertTrue(self.old_log.exists() and self.orphan.exists())
+
+    def test_select_stdin_permanent_deletes_only_selected(self) -> None:
+        fresh = make_file(self.lib / "Logs/fresh.log", 0)
+        code, out = self.run_select([str(self.old_log), str(fresh)], "--yes", "--permanent")
+        self.assertEqual(code, 1)  # 検出されない fresh.log は処理しないので失敗 1 件
+        result = json.loads(out)
+        self.assertEqual((result["moved"], result["failed"], result["permanent"]), (1, 1, True))
+        self.assertFalse(self.old_log.exists())
+        self.assertTrue(fresh.exists() and self.orphan.exists())
+        self.assertFalse((self.home / ".Trash").exists())
+
+    def test_default_clean_is_not_permanent(self) -> None:
+        code, out = self.run_select([str(self.old_log)], "--yes")
+        self.assertEqual(code, 0)
+        self.assertFalse(json.loads(out)["permanent"])
+        self.assertTrue((self.home / ".Trash/old.log").exists())
 
     def test_rejects_non_positive_days(self) -> None:
         with self.assertRaises(SystemExit):
