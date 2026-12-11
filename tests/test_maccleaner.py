@@ -242,6 +242,35 @@ class CliTests(Base):
         self.assertEqual(prompts, [])
         self.assertTrue(self.old_log.exists() and self.orphan.exists())
 
+    def run_select(self, paths, *extra):
+        out = io.StringIO()
+        code = main(["clean", "--select-stdin", "--json", *extra], settings=self.settings,
+                    out=out, use_system_trash=False, stdin=io.StringIO(json.dumps(paths)))
+        return code, out.getvalue()
+
+    def test_select_stdin_moves_only_selected(self) -> None:
+        code, out = self.run_select([str(self.old_log)], "--yes")
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual((result["moved"], result["failed"], result["errors"]), (1, 0, []))
+        self.assertFalse(self.old_log.exists())
+        self.assertTrue(self.orphan.exists())  # 選ばなかったものは残る
+
+    def test_select_stdin_ignores_undetected_paths(self) -> None:
+        # スキャンで検出されないパス（新しいログ、許可範囲外）は渡されても動かさない
+        fresh = make_file(self.lib / "Logs/fresh.log", 0)
+        outside = make_file(self.home / "Documents/keep.txt", 90)
+        code, out = self.run_select([str(fresh), str(outside)], "--yes")
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertEqual((result["moved"], result["failed"]), (0, 2))
+        self.assertTrue(fresh.exists() and outside.exists() and self.old_log.exists())
+
+    def test_select_stdin_requires_yes(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_select([str(self.old_log)])
+        self.assertTrue(self.old_log.exists())
+
     def test_rejects_non_positive_days(self) -> None:
         with self.assertRaises(SystemExit):
             self.run_cli("scan", "--log-days", "0")

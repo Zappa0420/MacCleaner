@@ -1,0 +1,120 @@
+import Foundation
+
+/// 検出と削除の本体である Python CLI（maccleaner）を呼び出す。
+/// 検出条件と安全検査を 1 か所にまとめるため、GUI 側では判定を行わない。
+struct Backend {
+    struct ScanItem: Decodable {
+        let category: String
+        let path: String
+        let size: Int
+        let mtime: Double
+        let reason: String
+    }
+
+    struct CleanError: Decodable {
+        let path: String
+        let message: String
+    }
+
+    struct CleanResult: Decodable {
+        let moved: Int
+        let failed: Int
+        let size: Int
+        let errors: [CleanError]
+        let log: String?
+    }
+
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// python3 を探す。Finder から起動したアプリは PATH が最小限なので、候補を順に確かめる。
+    private static func pythonPath() -> String? {
+        let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// maccleaner パッケージを含むディレクトリ。
+    /// 優先順: 環境変数 → アプリ内の Resources/python → 実行ファイルから上へたどった開発用の場所。
+    private static func packageDirectory() -> String? {
+        let fm = FileManager.default
+        func hasPackage(_ dir: URL) -> Bool {
+            fm.fileExists(atPath: dir.appendingPathComponent("maccleaner/__init__.py").path)
+        }
+        if let env = ProcessInfo.processInfo.environment["MACCLEANER_BACKEND_DIR"],
+           hasPackage(URL(fileURLWithPath: env)) {
+            return env
+        }
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("python"), hasPackage(bundled) {
+            return bundled.path
+        }
+        var dir = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        for _ in 0..<8 {
+            dir.deleteLastPathComponent()
+            if hasPackage(dir) { return dir.path }
+        }
+        return nil
+    }
+
+    /// CLI を実行して標準出力を返す。終了コードは呼び出し側で解釈する。
+    private static func run(_ arguments: [String], input: Data? = nil) throws -> (status: Int32, output: Data, error: String) {
+        guard let python = pythonPath() else {
+            throw Failure(message: "python3 が見つかりません。Xcode のコマンドラインツールか Homebrew の Python を入れてください。")
+        }
+        guard let package = packageDirectory() else {
+            throw Failure(message: "maccleaner 本体が見つかりません。")
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: python)
+        // -B: アプリ内に __pycache__ を作らない
+        process.arguments = ["-B", "-m", "maccleaner"] + arguments
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONPATH"] = package
+        env["PYTHONIOENCODING"] = "utf-8"
+        process.environment = env
+
+        let stdout = Pipe(), stderr = Pipe(), stdin = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        process.standardInput = stdin
+
+        // 標準エラーを別スレッドで読み続け、出力が多いときにパイプが詰まって止まるのを防ぐ
+        var errorData = Data()
+        let errorQueue = DispatchQueue(label: "maccleaner.stderr")
+        let errorDone = DispatchSemaphore(value: 0)
+        try process.run()
+        errorQueue.async {
+            errorData = stderr.fileHandleForReading.readDataToEndOfFile()
+            errorDone.signal()
+        }
+        if let input { stdin.fileHandleForWriting.write(input) }
+        try? stdin.fileHandleForWriting.close()
+        let output = stdout.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        errorDone.wait()
+        return (process.terminationStatus, output, String(decoding: errorData, as: UTF8.self))
+    }
+
+    private static func describe(_ error: String, status: Int32) -> String {
+        let trimmed = error.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "maccleaner が異常終了しました（終了コード \(status)）" : trimmed
+    }
+
+    static func scan() throws -> [ScanItem] {
+        let result = try run(["scan", "--json"])
+        guard result.status == 0 else { throw Failure(message: describe(result.error, status: result.status)) }
+        return try JSONDecoder().decode([ScanItem].self, from: result.output)
+    }
+
+    /// 選んだパスだけをゴミ箱へ移す。CLI 側で再スキャンし、検出されたものだけが対象になる。
+    static func clean(paths: [String]) throws -> CleanResult {
+        let input = try JSONEncoder().encode(paths)
+        let result = try run(["clean", "--yes", "--select-stdin", "--json"], input: input)
+        // 一部失敗は終了コード 1 で JSON が返る。JSON が読めないときだけ異常として扱う
+        guard let decoded = try? JSONDecoder().decode(CleanResult.self, from: result.output) else {
+            throw Failure(message: describe(result.error, status: result.status))
+        }
+        return decoded
+    }
+}
