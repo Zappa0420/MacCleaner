@@ -113,6 +113,19 @@ final class TreeTests: XCTestCase {
         XCTAssertEqual(key("/Users/me/Library/Saved Application State/com.gone.app.savedState", "orphans"),
                        "com.gone.app")
         XCTAssertNil(key("/private/var/folders/ab/T/stale", "temp"))
+        // 追加カテゴリ
+        XCTAssertEqual(key("/Users/me/Library/LaunchAgents/com.gone.agent.plist", "launchagents"),
+                       "com.gone.agent")
+        XCTAssertEqual(
+            key("/Users/me/Library/Preferences/ByHost/com.gone.app.0A1B2C3D-1111-2222-3333-0123456789AB.plist",
+                "orphans"), "com.gone.app")
+        XCTAssertEqual(key("/Users/me/Library/Preferences/ByHost/com.gone.app.a1b2c3d4e5f6.plist", "orphans"),
+                       "com.gone.app")
+        // ByHost の外では、末尾が 16 進数に見えても名前の一部として残す
+        XCTAssertEqual(key("/Users/me/Library/Preferences/com.gone.app.a1b2c3d4e5f6.plist", "orphans"),
+                       "com.gone.app.a1b2c3d4e5f6")
+        XCTAssertEqual(key("/Users/me/Library/Application Support/com.gone.app", "leftovers"), "com.gone.app")
+        XCTAssertEqual(key("/Users/me/Library/Cookies/com.gone.app.binarycookies", "leftovers"), "com.gone.app")
     }
 
     func testBundleIDCandidates() {

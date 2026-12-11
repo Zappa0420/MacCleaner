@@ -9,6 +9,7 @@ import plistlib
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from maccleaner import scanners
@@ -163,6 +164,130 @@ class ScanTests(Base):
             "com.gone.app.savedState": scanners.RISK_SAFE,
         })
         self.assertTrue(all(i.risk_note for i in scanners.scan(self.settings)))
+
+    def add_agent(self, name: str, **keys) -> Path:
+        path = self.lib / "LaunchAgents" / f"{name}.plist"
+        with open(path, "wb") as fh:
+            plistlib.dump({"Label": name, **keys}, fh)
+        return path
+
+    def test_launchagents_only_missing_program(self) -> None:
+        existing = make_file(self.root / "bin/tool", 1)
+        self.add_agent("com.gone.agent", Program=str(self.root / "bin/missing"))
+        self.add_agent("com.gone.args", ProgramArguments=[str(self.root / "bin/missing2"), "-x"])
+        self.add_agent("com.live.agent", ProgramArguments=[str(existing)])
+        self.add_agent("com.relative.agent", ProgramArguments=["tool"])        # PATH 頼みは判定しない
+        self.add_agent("com.volume.agent", Program="/Volumes/NoSuchVolume-maccleaner/tool")  # 未接続
+        self.add_agent("com.nokeys.agent")                                       # 起動先の指定なし
+        self.add_agent("com.apple.fake", Program=str(self.root / "bin/missing"))  # Apple 純正は対象外
+        (self.lib / "LaunchAgents/broken.plist").write_bytes(b"not a plist")
+        items = scanners.scan_launchagents(self.settings)
+        self.assertEqual({i.path.name for i in items}, {"com.gone.agent.plist", "com.gone.args.plist"})
+        self.assertTrue(all(i.risk == scanners.RISK_SAFE for i in items))
+
+    def test_agent_with_unreadable_program_dir_is_kept(self) -> None:
+        # 権限がなく起動先を確かめられない場合は、機能しないとは判定しない。
+        # 実行する利用者の権限に左右されないよう、起動先の確認だけを権限エラーに差し替える
+        target = str(self.root / "locked/tool")
+        self.add_agent("com.locked.agent", Program=target)
+        real_stat = os.stat
+
+        def fake_stat(path, *args, **kwargs):
+            if str(path) == target:
+                raise PermissionError(13, "Permission denied", target)
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch("maccleaner.refs.os.stat", fake_stat):
+            self.assertEqual(scanners.scan_launchagents(self.settings), [])
+        # 差し替えをやめると、同じ設定は「起動先が存在しない」として検出される
+        self.assertEqual([i.path.name for i in scanners.scan_launchagents(self.settings)],
+                         ["com.locked.agent.plist"])
+
+    def test_agent_with_unusable_program_path_is_kept(self) -> None:
+        # パスとして扱えない値（NUL を含む）でもスキャンは止まらず、設定は残す
+        # NUL を含む文字列はバイナリ形式の plist にしか書けない
+        with open(self.lib / "LaunchAgents/com.nul.agent.plist", "wb") as fh:
+            plistlib.dump({"Label": "com.nul.agent", "Program": "/bin/to\x00ol"}, fh,
+                          fmt=plistlib.FMT_BINARY)
+        self.assertEqual(scanners.scan_launchagents(self.settings), [])
+
+    def test_system_launchd_labels_are_always_references(self) -> None:
+        # システム側の launchd 設定は、起動先が見つからなくても参照元として数える
+        system = self.root / "SystemLaunchDaemons"
+        system.mkdir()
+        with open(system / "com.sysvendor.daemon.plist", "wb") as fh:
+            plistlib.dump({"Label": "com.sysvendor.daemon",
+                           "Program": str(self.root / "bin/missing")}, fh)
+        self.settings.launchd_dirs.append(system)
+        make_file(self.lib / "Preferences/com.sysvendor.daemon.plist", 90)
+        self.assertEqual(scanners.scan_orphans(self.settings), [])
+
+    def test_broken_agent_does_not_keep_settings_alive(self) -> None:
+        # 機能しない自動起動の設定は参照元に数えず、同じアプリの設定を検出できる
+        self.add_agent("com.gone.app", Program=str(self.root / "bin/missing"))
+        self.add_agent("org.live.app", Program="/bin/sh")
+        make_file(self.lib / "Preferences/com.gone.app.plist", 90)
+        make_file(self.lib / "Preferences/org.live.app.plist", 90)
+        self.assertEqual(self.paths(scanners.scan_orphans(self.settings)),
+                         {"home/Library/Preferences/com.gone.app.plist"})
+
+    def test_byhost_preferences(self) -> None:
+        byhost = self.lib / "Preferences/ByHost"
+        self.add_app("Installed", "com.example.Installed")
+        make_file(byhost / "com.gone.app.0A1B2C3D-1111-2222-3333-0123456789AB.plist", 90)
+        make_file(byhost / "com.gone.other.a1b2c3d4e5f6.plist", 90)
+        make_file(byhost / "com.example.Installed.0A1B2C3D-1111-2222-3333-0123456789AB.plist", 90)
+        make_file(byhost / "com.apple.dock.0A1B2C3D-1111-2222-3333-0123456789AB.plist", 90)
+        make_file(byhost / "com.gone.recent.a1b2c3d4e5f6.plist", 2)
+        items = scanners.scan_orphans(self.settings)
+        self.assertEqual({i.path.name for i in items}, {
+            "com.gone.app.0A1B2C3D-1111-2222-3333-0123456789AB.plist",
+            "com.gone.other.a1b2c3d4e5f6.plist",
+        })
+        self.assertTrue(all(i.risk == scanners.RISK_CAUTION for i in items))
+
+        # Spotlight には、Mac の識別子を除いたバンドル ID で問い合わせる。
+        # 識別子の除去が壊れると問い合わせが一致せず、アプリがあるのに検出されてしまう
+        asked: list[str] = []
+
+        def spotlight(bundle_id: str) -> bool:
+            asked.append(bundle_id)
+            return bundle_id in ("com.gone.app", "com.gone.other")
+
+        self.assertEqual(scanners.scan_orphans(self.settings, spotlight=spotlight), [])
+        self.assertEqual(sorted(asked), ["com.gone.app", "com.gone.other"])
+
+    def test_leftovers(self) -> None:
+        self.add_app("Installed", "com.example.Installed")
+        support = self.lib / "Application Support"
+        for rel in ("com.gone.app/data.db", "com.example.Installed/data.db", "Google/Chrome/x",
+                    "com.apple.TCC/x"):
+            make_file(support / rel, 90)
+        make_file(support / "com.gone.recent/data.db", 2)
+        make_file(self.lib / "HTTPStorages/com.gone.app/httpstorages.sqlite", 90)
+        make_file(self.lib / "WebKit/com.gone.app/WebsiteData/x", 90)
+        make_file(self.lib / "Cookies/com.gone.app.binarycookies", 90)
+        make_file(self.lib / "Cookies/com.example.Installed.binarycookies", 90)
+        make_file(self.lib / "Cookies/unrelated.txt", 90)
+        for name in ("Application Support", "HTTPStorages", "WebKit"):
+            age_tree(self.lib / name, 90)
+        make_file(support / "com.gone.recent/data.db", 2)  # age_tree で古くなった分を戻す
+
+        items = scanners.scan_leftovers(self.settings)
+        self.assertEqual(self.paths(items), {
+            "home/Library/Application Support/com.gone.app",
+            "home/Library/HTTPStorages/com.gone.app",
+            "home/Library/WebKit/com.gone.app",
+            "home/Library/Cookies/com.gone.app.binarycookies",
+        })
+        self.assertTrue(all(i.risk == scanners.RISK_UNKNOWN for i in items))
+
+    def test_new_locations_can_be_trashed(self) -> None:
+        agent = self.add_agent("com.gone.agent", Program=str(self.root / "bin/missing"))
+        data = make_file(self.lib / "Application Support/com.gone.app/data.db", 90).parent
+        for path in (agent, data):
+            move_to_trash(path, self.settings, use_system_trash=False)
+            self.assertFalse(path.exists())
 
     def test_orphans_spotlight_hit_is_kept(self) -> None:
         make_file(self.lib / "Preferences/com.gone.app.plist", 90)

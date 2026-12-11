@@ -13,14 +13,21 @@ from pathlib import Path
 # os.confstr の名前が Python に登録されていないため番号で引く（_CS_DARWIN_USER_TEMP_DIR）
 _CS_DARWIN_USER_TEMP_DIR = 65537
 
-CATEGORIES = ("logs", "temp", "caches", "orphans")
+CATEGORIES = ("logs", "temp", "caches", "orphans", "launchagents", "leftovers")
 
 CATEGORY_LABELS = {
     "logs": "ログファイル",
     "temp": "一時ファイル",
     "caches": "キャッシュ",
     "orphans": "参照されない設定ファイル",
+    "launchagents": "機能しない自動起動の設定",
+    "leftovers": "アプリの残りデータ",
 }
+
+
+# アンインストール済みアプリのデータが残りやすい ~/Library 配下の場所。
+# Containers / Group Containers はシステムが保護していて移動できない場合があるため含めない
+LEFTOVER_DIRS = ("Application Support", "HTTPStorages", "WebKit", "Cookies")
 
 
 def _user_temp_dir() -> Path | None:
@@ -86,6 +93,8 @@ class Settings:
             self.library / "Caches",
             self.library / "Preferences",
             self.library / "Saved Application State",
+            self.library / "LaunchAgents",
+            *(self.library / name for name in LEFTOVER_DIRS),
         ]
         if self.tmp_dir is not None:
             roots.append(Path(self.tmp_dir))

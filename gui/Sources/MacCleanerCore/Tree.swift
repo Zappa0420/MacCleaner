@@ -215,6 +215,9 @@ public enum Owner {
     ///
     /// - ログ・キャッシュ: `~/Library/Logs` / `~/Library/Caches` 直下のフォルダ名
     /// - 設定: ファイル名から `.plist` / `.savedState` を除いたバンドル ID
+    ///   （`ByHost` の設定は、末尾に付く Mac の識別子も除く）
+    /// - 自動起動の設定: ファイル名から `.plist` を除いた名前
+    /// - 残りデータ: `Application Support` などの直下の名前
     /// - 一時ファイルと、上記フォルダ直下に置かれたファイルは手がかりがないため nil
     public static func key(path: String, category: String, home: String = NSHomeDirectory()) -> String? {
         func firstComponent(under base: String) -> String? {
@@ -231,15 +234,32 @@ public enum Owner {
             return firstComponent(under: "Logs")
         case "caches":
             return firstComponent(under: "Caches")
-        case "orphans":
+        case "orphans", "launchagents":
             let name = (path as NSString).lastPathComponent
             for suffix in [".plist", ".savedState"] where name.hasSuffix(suffix) {
-                return String(name.dropLast(suffix.count))
+                let stem = String(name.dropLast(suffix.count))
+                let inByHost = ((path as NSString).deletingLastPathComponent as NSString)
+                    .lastPathComponent == "ByHost"
+                return inByHost ? droppingHostSuffix(stem) : stem
             }
             return nil
+        case "leftovers":
+            let name = (path as NSString).lastPathComponent
+            let suffix = ".binarycookies"
+            return name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
         default:
             return nil
         }
+    }
+
+    /// `com.example.app.<Mac の識別子>` から識別子（UUID か 12 桁の 16 進数）を除く。
+    static func droppingHostSuffix(_ stem: String) -> String {
+        guard let dot = stem.lastIndex(of: ".") else { return stem }
+        let tail = stem[stem.index(after: dot)...]
+        let hex = tail.allSatisfy { $0.isHexDigit || $0 == "-" }
+        let isUUID = tail.count == 36 && tail.filter({ $0 == "-" }).count == 4
+        let isHostID = tail.count == 12 && !tail.contains("-")
+        return hex && (isUUID || isHostID) ? String(stem[..<dot]) : stem
     }
 
     /// フォルダ名がアプリ名そのものの場合に、その名前の `.app` を探す。
