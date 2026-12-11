@@ -73,8 +73,11 @@ final class Model: ObservableObject {
     /// 絞り込みと並べ替えを反映した、フォルダ階層の一覧
     @Published private(set) var nodes: [Node] = []
     @Published var checked: Set<String> = []
-    /// 利用者が開いた行の識別子。検索中はこれに関係なくすべて開いて表示する
-    @Published private var expanded: Set<String> = []
+    /// 一覧の内容（nodes と開閉の初期状態）が変わるたびに増える番号。表はこれを見て作り直す
+    @Published private(set) var version = 0
+    /// 利用者が開いた行の識別子。検索中はこれに関係なくすべて開いて表示する。
+    /// 表が開閉のたびに書き換えるので、画面の再描画を起こさないよう @Published にしない
+    private var expanded: Set<String> = []
     @Published var grouping: Grouping = .owner {
         didSet {
             refresh()
@@ -88,8 +91,6 @@ final class Model: ObservableObject {
     }
     @Published private(set) var busy: String?  // 進行中の作業の説明。nil なら待機中
     @Published var alert: String?
-
-    private var nodeIndex: [String: Node] = [:]
 
     func stats(_ categoryID: String) -> (count: Int, size: Int) {
         let group = categoryID.isEmpty ? rows : rows.filter { $0.category == categoryID }
@@ -120,11 +121,12 @@ final class Model: ObservableObject {
         case .folder: built = Tree.build(result)
         }
         nodes = Tree.sorted(built, using: sortOrder)
-        nodeIndex = Tree.index(nodes)
+        version += 1
     }
 
     /// 開閉の初期状態。アプリ別は全体を見渡せるよう閉じておき、フォルダ別は最上位だけ開く。
     private func resetExpansion() {
+        defer { version += 1 }
         switch grouping {
         case .owner:
             expanded = []
@@ -139,14 +141,11 @@ final class Model: ObservableObject {
         !search.isEmpty || expanded.contains(id)
     }
 
+    var isSearching: Bool { !search.isEmpty }
+
     func setExpanded(_ id: String, _ open: Bool) {
         guard search.isEmpty else { return }  // 検索中の開閉は記録しない
         if open { expanded.insert(id) } else { expanded.remove(id) }
-    }
-
-    /// 行の識別子から、実在するパスを求める（グループの行は除く）。
-    func paths(of nodeIDs: Set<String>) -> [String] {
-        nodeIDs.compactMap { nodeIndex[$0]?.path }.filter { !$0.isEmpty }
     }
 
     func state(_ node: Node) -> CheckState {
@@ -160,11 +159,6 @@ final class Model: ObservableObject {
 
     func setChecked(_ ids: some Sequence<String>, _ on: Bool) {
         if on { checked.formUnion(ids) } else { checked.subtract(ids) }
-    }
-
-    /// 行（フォルダを含む）のパスから、配下の検出項目のパスを求める。
-    func leafIDs(under nodeIDs: Set<String>) -> [String] {
-        nodeIDs.flatMap { nodeIndex[$0]?.leafIDs ?? [] }
     }
 
     func scan() {
