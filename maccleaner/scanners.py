@@ -39,6 +39,43 @@ class Item:
     size: int  # ディスク上の使用量（バイト）
     mtime: float  # 配下で最も新しい更新時刻
     reason: str
+    risk: str = "unknown"  # RISK_* のいずれか
+    risk_note: str = ""  # その区分にした理由（利用者向け）
+
+
+# 削除したときの影響の区分
+RISK_SAFE = "safe"  # 消しても問題ない（必要なら自動で作り直される）
+RISK_UNKNOWN = "unknown"  # 判断できない
+RISK_CAUTION = "caution"  # 悪影響が想定される
+
+RISK_LABELS = {RISK_SAFE: "問題なし", RISK_UNKNOWN: "判断できない", RISK_CAUTION: "悪影響の可能性"}
+
+# 一時ファイルは、この日数より古ければ使用中の可能性が低いとみなす
+_TEMP_SAFE_DAYS = 7
+
+
+def assess(category: str, path: Path, age_days: int) -> tuple[str, str]:
+    """項目を削除したときの影響を区分する。迷う場合は「判断できない」にする。"""
+    if category == "logs":
+        return RISK_SAFE, "過去の記録です。消しても動作には影響しません"
+    if category == "caches":
+        return RISK_SAFE, "必要になればアプリが作り直します（次回の起動や表示が少し遅くなることがあります）"
+    if category == "temp":
+        if age_days >= _TEMP_SAFE_DAYS:
+            return RISK_SAFE, f"{_TEMP_SAFE_DAYS} 日以上使われていない一時ファイルです"
+        return RISK_UNKNOWN, "起動したままのアプリが使っている可能性があります"
+    if category == "orphans":
+        if path.name.endswith(".savedState"):
+            return RISK_SAFE, "ウインドウの配置などの復元情報です。アプリが見つからないため使われません"
+        return (RISK_CAUTION,
+                "アプリの設定です。参照元の判定は推定のため、そのアプリを使っている・入れ直す場合は設定が失われます")
+    return RISK_UNKNOWN, ""
+
+
+def _make_item(settings: Settings, category: str, path: Path, size: int, mtime: float,
+               reason: str) -> Item:
+    risk, note = assess(category, path, _age_days(settings, mtime))
+    return Item(category, path, size, mtime, reason, risk, note)
 
 
 def _is_protected(name: str) -> bool:
@@ -109,8 +146,8 @@ def scan_logs(settings: Settings) -> list[Item]:
             if not stat.S_ISREG(st.st_mode) or st.st_mtime >= cutoff:
                 continue
             items.append(
-                Item("logs", path, _disk_size(st), st.st_mtime,
-                     f"{_age_days(settings, st.st_mtime)} 日間更新なし")
+                _make_item(settings, "logs", path, _disk_size(st), st.st_mtime,
+                           f"{_age_days(settings, st.st_mtime)} 日間更新なし")
             )
     return sorted(items, key=lambda i: str(i.path))
 
@@ -134,8 +171,8 @@ def _scan_top_level(settings: Settings, category: str, root: Path, days: int,
         if stats is None or stats[1] >= cutoff:
             continue
         items.append(
-            Item(category, path, stats[0], stats[1],
-                 f"{_age_days(settings, stats[1])} 日間更新なし")
+            _make_item(settings, category, path, stats[0], stats[1],
+                       f"{_age_days(settings, stats[1])} 日間更新なし")
         )
     return items
 
@@ -191,8 +228,8 @@ def scan_orphans(settings: Settings,
         if spotlight(bundle_id):
             continue
         items.append(
-            Item("orphans", path, stats[0], stats[1],
-                 f"参照元のアプリなし、{_age_days(settings, stats[1])} 日間更新なし")
+            _make_item(settings, "orphans", path, stats[0], stats[1],
+                       f"参照元のアプリなし、{_age_days(settings, stats[1])} 日間更新なし")
         )
     return items
 
