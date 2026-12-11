@@ -92,7 +92,7 @@ struct ContentView: View {
                     Text(node.name).lineLimit(1).truncationMode(.middle)
                         .fontWeight(node.isFolder ? .medium : .regular)
                 }
-                .help(node.isGroup ? node.name : node.id)
+                .help(node.isGroup ? node.name : node.path)
             }
             .width(min: 260, ideal: 420)
             TableColumn("種類", value: \.kind) { node in
@@ -125,7 +125,7 @@ struct ContentView: View {
             .width(min: 100, ideal: 170)
         } rows: {
             ForEach(model.nodes) { node in
-                NodeRows(node: node, expanded: $model.expanded)
+                NodeRows(node: node, model: model)
             }
         }
         .contextMenu(forSelectionType: String.self) { ids in
@@ -133,8 +133,8 @@ struct ContentView: View {
             Button("チェックを付ける") { model.setChecked(model.leafIDs(under: ids), true) }
             Button("チェックを外す") { model.setChecked(model.leafIDs(under: ids), false) }
             Divider()
-            // アプリ・機能のグループ行はパスではないので除く
-            let paths = ids.filter { $0.hasPrefix("/") }
+            // アプリ・機能のグループ行にはパスがないので除く
+            let paths = model.paths(of: ids)
             Button("Finder で表示") {
                 NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
             }
@@ -162,7 +162,7 @@ struct ContentView: View {
                 ? Image(systemName: "square.stack.3d.up")
                 : Image(nsImage: NSWorkspace.shared.icon(forFile: app))
         }
-        return Image(nsImage: NSWorkspace.shared.icon(forFile: node.id))
+        return Image(nsImage: NSWorkspace.shared.icon(forFile: node.path))
     }
 
     private var footer: some View {
@@ -194,7 +194,7 @@ struct ContentView: View {
 /// フォルダ階層の行。フォルダは開閉でき、配下の行を再帰的に並べる。
 private struct NodeRows: TableRowContent {
     let node: Node
-    @Binding var expanded: Set<String>
+    @ObservedObject var model: Model
 
     @TableRowBuilder<Node>
     var tableRowBody: some TableRowContent<Node> {
@@ -205,11 +205,11 @@ private struct NodeRows: TableRowContent {
         }
         ForEach(node.children == nil ? [] : [node]) { folder in
             DisclosureTableRow(folder, isExpanded: Binding(
-                get: { expanded.contains(folder.id) },
-                set: { if $0 { expanded.insert(folder.id) } else { expanded.remove(folder.id) } }
+                get: { model.isExpanded(folder.id) },
+                set: { model.setExpanded(folder.id, $0) }
             )) {
                 ForEach(folder.children ?? []) { child in
-                    NodeRows(node: child, expanded: $expanded)
+                    NodeRows(node: child, model: model)
                 }
             }
         }

@@ -147,8 +147,8 @@ class ScanTests(Base):
         make_file(self.lib / "Logs/old.log", 10)
         make_file(self.lib / "Caches/com.example.old/data", 60)
         age_tree(self.lib / "Caches/com.example.old", 60)
-        make_file(self.tmp / "recent.bin", 4)     # 3 日は過ぎたが 7 日未満 → 判断できない
-        make_file(self.tmp / "ancient.bin", 20)   # 十分古い → 問題なし
+        make_file(self.tmp / "recent.bin", 4)     # 一時ファイルは古さにかかわらず「判断できない」
+        make_file(self.tmp / "ancient.bin", 20)
         make_file(self.lib / "Preferences/com.gone.app.plist", 90)  # 設定 → 悪影響の可能性
         make_file(self.lib / "Saved Application State/com.gone.app.savedState/w.plist", 90)
         age_tree(self.lib / "Saved Application State/com.gone.app.savedState", 90)
@@ -158,7 +158,7 @@ class ScanTests(Base):
             "old.log": scanners.RISK_SAFE,
             "com.example.old": scanners.RISK_SAFE,
             "recent.bin": scanners.RISK_UNKNOWN,
-            "ancient.bin": scanners.RISK_SAFE,
+            "ancient.bin": scanners.RISK_UNKNOWN,
             "com.gone.app.plist": scanners.RISK_CAUTION,
             "com.gone.app.savedState": scanners.RISK_SAFE,
         })
