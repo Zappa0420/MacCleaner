@@ -80,8 +80,9 @@ def is_broken_agent(plist_path: Path) -> bool:
         os.stat(program)
     except (FileNotFoundError, NotADirectoryError):
         return True
-    except OSError:
-        # 権限不足などで確かめられない場合は「機能している」側に倒して残す
+    except (OSError, ValueError):
+        # 権限不足などで確かめられない場合や、パスとして扱えない値（NUL を含むなど）の場合は、
+        # 「機能している」側に倒して残す
         return False
     return False
 

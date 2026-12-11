@@ -9,6 +9,7 @@ import plistlib
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from maccleaner import scanners
@@ -185,13 +186,29 @@ class ScanTests(Base):
         self.assertTrue(all(i.risk == scanners.RISK_SAFE for i in items))
 
     def test_agent_with_unreadable_program_dir_is_kept(self) -> None:
-        # 権限がなく起動先を確かめられない場合は、機能しないとは判定しない
-        locked = self.root / "locked"
-        make_file(locked / "tool", 1)
-        self.add_agent("com.locked.agent", Program=str(locked / "tool"))
-        self.add_agent("com.locked.missing", Program=str(locked / "missing"))
-        os.chmod(locked, 0)
-        self.addCleanup(os.chmod, locked, 0o700)
+        # 権限がなく起動先を確かめられない場合は、機能しないとは判定しない。
+        # 実行する利用者の権限に左右されないよう、起動先の確認だけを権限エラーに差し替える
+        target = str(self.root / "locked/tool")
+        self.add_agent("com.locked.agent", Program=target)
+        real_stat = os.stat
+
+        def fake_stat(path, *args, **kwargs):
+            if str(path) == target:
+                raise PermissionError(13, "Permission denied", target)
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch("maccleaner.refs.os.stat", fake_stat):
+            self.assertEqual(scanners.scan_launchagents(self.settings), [])
+        # 差し替えをやめると、同じ設定は「起動先が存在しない」として検出される
+        self.assertEqual([i.path.name for i in scanners.scan_launchagents(self.settings)],
+                         ["com.locked.agent.plist"])
+
+    def test_agent_with_unusable_program_path_is_kept(self) -> None:
+        # パスとして扱えない値（NUL を含む）でもスキャンは止まらず、設定は残す
+        # NUL を含む文字列はバイナリ形式の plist にしか書けない
+        with open(self.lib / "LaunchAgents/com.nul.agent.plist", "wb") as fh:
+            plistlib.dump({"Label": "com.nul.agent", "Program": "/bin/to\x00ol"}, fh,
+                          fmt=plistlib.FMT_BINARY)
         self.assertEqual(scanners.scan_launchagents(self.settings), [])
 
     def test_system_launchd_labels_are_always_references(self) -> None:
