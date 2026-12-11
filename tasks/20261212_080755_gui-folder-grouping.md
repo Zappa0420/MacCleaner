@@ -2,8 +2,8 @@
 date: 2026-12-12
 title: GUI でフォルダ毎にまとめて表示・選択・削除できるようにする
 branch: feat-gui-folder-grouping
-status: CODE_REVIEWING
-review_cycles: 0
+status: IMPLEMENTING
+review_cycles: 1
 max_review_cycles: 3
 related_files:
   - gui/Package.swift
@@ -17,15 +17,19 @@ related_files:
   - README.md
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/2
-head_sha: 1bc6af266147bc27cd356b9786cb5d0e7dd6833b
+head_sha: bfe49d3
+review_artifact: tasks/reviews/20261212_080755_gui-folder-grouping_cycle0_codex.md
+open_blockers: 0
+open_should_fix: 4
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: CODE_REVIEWING（レビューサイクル 0/3）
+- 状態: IMPLEMENTING（レビューサイクル 1/3）
 - ブランチ: feat-gui-folder-grouping
-- PR: https://github.com/Zappa0420/MacCleaner/pull/2 / head: 1bc6af266147bc27cd356b9786cb5d0e7dd6833b
-- 次のアクション: レビュー結果を確認する
+- PR: https://github.com/Zappa0420/MacCleaner/pull/2 / head: bfe49d3
+- 未解決の指摘: blocker 0 / should-fix 4（詳細: tasks/reviews/20261212_080755_gui-folder-grouping_cycle0_codex.md）
+- 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
 # GUI: フォルダ毎のグループ表示
@@ -94,3 +98,15 @@ head_sha: 1bc6af266147bc27cd356b9786cb5d0e7dd6833b
 - `sh gui/build-app.sh` でビルド成功。`open -g` で起動し、スキャン完了後もプロセスが動作し続け、
   クラッシュ記録がないことを確認
 - 画面表示（階層の開閉、色、切り替え）と GUI からの移動操作は目視未確認
+
+## レビュー cycle 0 の対応（Codex、should-fix 4 件）
+
+成果物: `tasks/reviews/20261212_080755_gui-folder-grouping_cycle0_codex.md`（送信の承認範囲も同ファイルに記録）
+
+1. グループ間で行の識別子が重なる → 行の識別子にグループを含め、パスは `Node.path` に分けた。テストを追加
+2. 検索時に一致項目が閉じた階層に隠れる → 検索中はすべての階層を開いて表示し、開閉の記録は変えない
+3. アプリ名のフォルダとバンドル ID が別グループになる → 名前が一致する `.app` があれば同じアプリにまとめる
+4. 古い一時ファイルを「問題なし」としていた → 一時ファイルはすべて「判断できない」とし、理由に経過日数を示す
+
+再確認: Python 21 件・Swift 12 件成功、ビルド成功、起動してスキャン後も動作（クラッシュ記録なし）。
+修正 2・3 は画面と実環境に依存するため自動テストはなく、目視未確認。

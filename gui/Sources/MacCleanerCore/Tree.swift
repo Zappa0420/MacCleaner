@@ -54,7 +54,10 @@ public struct Row: Identifiable, Sendable {
 
 /// 一覧の 1 行。フォルダ（row が nil）か、検出項目（row あり）のどちらか。
 public struct Node: Identifiable, Sendable {
-    public let id: String  // 絶対パス
+    /// 一覧の中で一意な識別子。アプリ別表示では同じフォルダが複数のグループに現れるため、
+    /// グループの識別子を前に付ける（パスそのものは path を使う）
+    public let id: String
+    public let path: String  // 絶対パス。グループの行では空文字
     public let name: String
     public let row: Row?
     public let children: [Node]?  // 検出項目では nil
@@ -102,7 +105,9 @@ public enum Tree {
     /// 子が「フォルダ 1 つだけ」の中間フォルダは下の階層とつなげて 1 行にする
     /// （例: `com.example/2026/12`）。最上位には検出場所ごとのフォルダが並び、
     /// 名前はホームを `~` に置き換えたパスになる。
-    public static func build(_ rows: [Row], home: String = NSHomeDirectory()) -> [Node] {
+    /// idPrefix は行の識別子の前に付ける文字列（アプリ別表示でグループごとに変える）。
+    public static func build(_ rows: [Row], home: String = NSHomeDirectory(),
+                             idPrefix: String = "") -> [Node] {
         let root = Trie(path: "/")
         for row in rows {
             var node = root
@@ -117,7 +122,7 @@ public enum Tree {
         let top = compact(root)
         // 検出場所が 1 か所ならそのフォルダを、複数ならそれぞれを最上位に並べる
         let tops = (top.row == nil && top.path == "/") ? top.children.map(compact) : [top]
-        return tops.map { make($0, name: abbreviate($0.path, home: home)) }
+        return tops.map { make($0, name: abbreviate($0.path, home: home), idPrefix: idPrefix) }
     }
 
     /// 子がフォルダ 1 つだけの間、下の階層へ進む。
@@ -129,19 +134,19 @@ public enum Tree {
         return current
     }
 
-    private static func make(_ trie: Trie, name: String) -> Node {
+    private static func make(_ trie: Trie, name: String, idPrefix: String) -> Node {
         if let row = trie.row {
-            return Node(id: trie.path, name: name, row: row, children: nil,
+            return Node(id: idPrefix + trie.path, path: trie.path, name: name, row: row, children: nil,
                         count: 1, size: row.size, date: row.date, leafIDs: [row.id],
                         risk: row.risk)
         }
         let children = trie.children.map { child -> Node in
             let target = compact(child)
             // つなげた階層は、親から見た相対パスを名前にする
-            return make(target, name: relative(target.path, to: trie.path))
+            return make(target, name: relative(target.path, to: trie.path), idPrefix: idPrefix)
         }
         return Node(
-            id: trie.path, name: name, row: nil, children: children,
+            id: idPrefix + trie.path, path: trie.path, name: name, row: nil, children: children,
             count: children.reduce(0) { $0 + $1.count },
             size: children.reduce(0) { $0 + $1.size },
             date: children.map(\.date).max() ?? .distantPast,
@@ -164,14 +169,14 @@ public enum Tree {
     public static func sorted(_ nodes: [Node], using comparators: [KeyPathComparator<Node>]) -> [Node] {
         nodes.sorted(using: comparators).map { node in
             guard let children = node.children else { return node }
-            return Node(id: node.id, name: node.name, row: node.row,
+            return Node(id: node.id, path: node.path, name: node.name, row: node.row,
                         children: sorted(children, using: comparators),
                         count: node.count, size: node.size, date: node.date, leafIDs: node.leafIDs,
                         risk: node.risk, groupIcon: node.groupIcon)
         }
     }
 
-    /// フォルダも含め、パスから行を引けるようにする。
+    /// フォルダも含め、識別子から行を引けるようにする。
     public static func index(_ nodes: [Node]) -> [String: Node] {
         var result: [String: Node] = [:]
         func visit(_ node: Node) {
@@ -299,9 +304,11 @@ public enum Owner {
         }
         return order.map { identifier in
             let group = groups[identifier]!
-            let children = Tree.build(group.rows, home: home)
+            let groupID = "group:" + identifier
+            // 配下の行の識別子にグループを含め、別のグループの同じフォルダと区別する
+            let children = Tree.build(group.rows, home: home, idPrefix: groupID + "|")
             return Node(
-                id: "group:" + identifier, name: group.resolved.name, row: nil, children: children,
+                id: groupID, path: "", name: group.resolved.name, row: nil, children: children,
                 count: children.reduce(0) { $0 + $1.count },
                 size: children.reduce(0) { $0 + $1.size },
                 date: children.map(\.date).max() ?? .distantPast,

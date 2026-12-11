@@ -47,9 +47,20 @@ enum Grouping: String, CaseIterable, Identifiable {
 /// 手がかり（バンドル ID やフォルダ名）から、インストール済みのアプリを探す。
 /// 見つからなければ手がかりをそのまま名前にする。
 private func resolveOwner(_ key: String) -> Owner.Resolved {
+    func resolved(_ url: URL) -> Owner.Resolved {
+        Owner.Resolved(name: FileManager.default.displayName(atPath: url.path), appPath: url.path)
+    }
     for candidate in Owner.bundleIDCandidates(key) {
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: candidate) {
-            return Owner.Resolved(name: FileManager.default.displayName(atPath: url.path), appPath: url.path)
+            return resolved(url)
+        }
+    }
+    // フォルダ名がアプリ名そのもの（例: ログは「Google Chrome」、キャッシュは「com.google.Chrome」）
+    // の場合も同じアプリにまとめる。名前がちょうど一致する .app があるときだけ採用する
+    if !key.contains("/") {
+        for directory in ["/Applications", NSHomeDirectory() + "/Applications"] {
+            let url = URL(fileURLWithPath: directory).appendingPathComponent(key + ".app")
+            if FileManager.default.fileExists(atPath: url.path) { return resolved(url) }
         }
     }
     return Owner.Resolved(name: key, appPath: nil)
@@ -64,7 +75,8 @@ final class Model: ObservableObject {
     /// 絞り込みと並べ替えを反映した、フォルダ階層の一覧
     @Published private(set) var nodes: [Node] = []
     @Published var checked: Set<String> = []
-    @Published var expanded: Set<String> = []
+    /// 利用者が開いた行の識別子。検索中はこれに関係なくすべて開いて表示する
+    @Published private var expanded: Set<String> = []
     @Published var grouping: Grouping = .owner {
         didSet {
             refresh()
@@ -121,6 +133,22 @@ final class Model: ObservableObject {
         case .folder:
             expanded = Set(nodes.filter { ($0.children?.count ?? 0) <= Self.autoExpandLimit }.map(\.id))
         }
+    }
+
+    /// 検索中は、一致した項目が閉じた階層に隠れないよう、すべての階層を開いて見せる。
+    /// 開閉の記録（expanded）は変えないので、検索をやめると元の状態に戻る。
+    func isExpanded(_ id: String) -> Bool {
+        !search.isEmpty || expanded.contains(id)
+    }
+
+    func setExpanded(_ id: String, _ open: Bool) {
+        guard search.isEmpty else { return }  // 検索中の開閉は記録しない
+        if open { expanded.insert(id) } else { expanded.remove(id) }
+    }
+
+    /// 行の識別子から、実在するパスを求める（グループの行は除く）。
+    func paths(of nodeIDs: Set<String>) -> [String] {
+        nodeIDs.compactMap { nodeIndex[$0]?.path }.filter { !$0.isEmpty }
     }
 
     func state(_ node: Node) -> CheckState {

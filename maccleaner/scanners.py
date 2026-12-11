@@ -50,10 +50,6 @@ RISK_CAUTION = "caution"  # 悪影響が想定される
 
 RISK_LABELS = {RISK_SAFE: "問題なし", RISK_UNKNOWN: "判断できない", RISK_CAUTION: "悪影響の可能性"}
 
-# 一時ファイルは、この日数より古ければ使用中の可能性が低いとみなす
-_TEMP_SAFE_DAYS = 7
-
-
 def assess(category: str, path: Path, age_days: int) -> tuple[str, str]:
     """項目を削除したときの影響を区分する。迷う場合は「判断できない」にする。"""
     if category == "logs":
@@ -61,9 +57,9 @@ def assess(category: str, path: Path, age_days: int) -> tuple[str, str]:
     if category == "caches":
         return RISK_SAFE, "必要になればアプリが作り直します（次回の起動や表示が少し遅くなることがあります）"
     if category == "temp":
-        if age_days >= _TEMP_SAFE_DAYS:
-            return RISK_SAFE, f"{_TEMP_SAFE_DAYS} 日以上使われていない一時ファイルです"
-        return RISK_UNKNOWN, "起動したままのアプリが使っている可能性があります"
+        # 分かるのは最後の更新時刻だけで、起動したままのアプリが読み続けている可能性は消せない
+        return (RISK_UNKNOWN,
+                f"最終更新から {age_days} 日たった一時ファイルです。起動したままのアプリが使っている可能性があります")
     if category == "orphans":
         if path.name.endswith(".savedState"):
             return RISK_SAFE, "ウインドウの配置などの復元情報です。アプリが見つからないため使われません"

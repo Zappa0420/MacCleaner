@@ -91,6 +91,7 @@ final class TreeTests: XCTestCase {
         ], home: home)
         let index = Tree.index(nodes)
         let appA = index["/Users/me/Library/Logs/AppA"]!
+        XCTAssertEqual(appA.path, appA.id)  // フォルダ別表示では識別子はパスそのもの
         XCTAssertEqual(Tree.checkState(appA, checked: []), .none)
         XCTAssertEqual(Tree.checkState(appA, checked: ["/Users/me/Library/Logs/AppA/a.log"]), .mixed)
         XCTAssertEqual(Tree.checkState(appA, checked: Set(appA.leafIDs)), .all)
@@ -162,6 +163,23 @@ final class TreeTests: XCTestCase {
         XCTAssertEqual(nodes[0].children?.map(\.name), ["~/Library"])
         XCTAssertEqual(nodes[0].children?[0].children?.map(\.name), ["Logs/com.example.app", "Caches"])
         XCTAssertEqual(nodes[2].leafIDs, ["/private/var/folders/ab/T/stale"])
+        // 同じフォルダ（~/Library）が複数のグループに現れても、行の識別子は重ならない
+        let index = Tree.index(nodes)
+        let allNodeCount = { () -> Int in
+            func count(_ node: Node) -> Int { 1 + (node.children ?? []).reduce(0) { $0 + count($1) } }
+            return nodes.reduce(0) { $0 + count($1) }
+        }()
+        XCTAssertEqual(index.count, allNodeCount)
+        let exampleLibrary = nodes[0].children![0]
+        let toolLibrary = nodes[1].children![0]
+        XCTAssertNotEqual(exampleLibrary.id, toolLibrary.id)
+        XCTAssertEqual(exampleLibrary.path, "/Users/me/Library")
+        // グループ内のフォルダから引けるのは、そのグループの項目だけ
+        XCTAssertEqual(index[exampleLibrary.id]?.leafIDs.sorted(), [
+            "/Users/me/Library/Caches/com.example.app.helper",
+            "/Users/me/Library/Logs/com.example.app/a.log",
+        ])
+        XCTAssertEqual(nodes[0].path, "")
         // 並べ替えてもグループの情報が残る
         let sorted = Tree.sorted(nodes, using: [KeyPathComparator(\Node.size, order: .reverse)])
         XCTAssertEqual(sorted.map(\.name), [Owner.unknown, "Tool", "Example"])
