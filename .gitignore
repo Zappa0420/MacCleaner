@@ -4,3 +4,5 @@ __pycache__/
 secrets/
 .DS_Store
 .claude/
+gui/.build/
+gui/build/

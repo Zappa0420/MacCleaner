@@ -54,6 +54,9 @@ def _build_parser() -> argparse.ArgumentParser:
     add_common(p_clean)
     p_clean.add_argument("-y", "--yes", action="store_true",
                          help="確認を省略する（定期実行など自動化用）")
+    p_clean.add_argument("--select-stdin", action="store_true",
+                         help="標準入力の JSON 配列にあるパスだけを対象にする（GUI 用。--yes が必要）")
+    p_clean.add_argument("--json", action="store_true", help="結果を JSON で出力する")
     return parser
 
 
@@ -89,12 +92,23 @@ def _print_report(items: list[Item], show_all: bool, out: TextIO) -> None:
 
 def _item_record(item: Item) -> dict:
     return {"category": item.category, "path": str(item.path), "size": item.size,
-            "reason": item.reason}
+            "mtime": item.mtime, "reason": item.reason}
+
+
+def _read_selection(stdin: TextIO) -> set[str]:
+    """標準入力から、対象にするパスの JSON 配列を読む。形式が違えば SystemExit。"""
+    try:
+        data = json.load(stdin)
+    except ValueError as exc:
+        raise SystemExit(f"--select-stdin: JSON を読めません: {exc}")
+    if not isinstance(data, list) or not all(isinstance(p, str) for p in data):
+        raise SystemExit("--select-stdin: パスの文字列の配列を渡してください")
+    return set(data)
 
 
 def main(argv: list[str] | None = None, settings: Settings | None = None,
          input_fn: Callable[[str], str] = input, out: TextIO | None = None,
-         use_system_trash: bool = True) -> int:
+         use_system_trash: bool = True, stdin: TextIO | None = None) -> int:
     out = out or sys.stdout
     args = _build_parser().parse_args(argv)
 
@@ -107,9 +121,21 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
     _apply_args(settings, args)
     categories = tuple(args.category) if args.category else CATEGORIES
 
+    selection: set[str] | None = None
+    if args.command == "clean" and args.select_stdin:
+        if not args.yes:
+            # 標準入力を選択の受け渡しに使うため、対話での確認はできない
+            raise SystemExit("--select-stdin には --yes が必要です")
+        selection = _read_selection(stdin or sys.stdin)
+
     log = RunLog(settings, args.command)
     try:
         items = scan(settings, categories)
+        skipped: list[str] = []
+        if selection is not None:
+            # 渡されたパスをそのまま信用せず、今回のスキャンでも検出されたものだけを対象にする
+            skipped = sorted(selection - {str(i.path) for i in items})
+            items = [i for i in items if str(i.path) in selection]
         log.write("scan", categories=list(categories), count=len(items),
                   total_size=sum(i.size for i in items))
         for item in items:
@@ -128,9 +154,19 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             return 0
 
         # ---- clean ----
-        _print_report(items, args.all, out)
+        as_json = args.json
+        errors = [{"path": p, "message": "現在は削除対象として検出されないため、移動しませんでした"}
+                  for p in skipped]
+        for entry in errors:
+            log.write("skipped", **entry)
+        if not as_json:
+            _print_report(items, args.all, out)
         if not items:
-            return 0
+            if as_json:
+                json.dump({"moved": 0, "failed": len(errors), "size": 0, "errors": errors,
+                           "log": str(log.path) if log.path else None}, out, ensure_ascii=False)
+                print(file=out)
+            return 1 if errors else 0
         if log.path is None:
             # 監査証跡を残せない状態では削除しない
             print("実行ログを作成できないため、削除を中止しました。", file=sys.stderr)
@@ -152,15 +188,23 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             if error is not None:
                 failed += 1
                 log.write("error", path=str(path), message=error)
-                print(f"失敗: {error}", file=sys.stderr)
+                errors.append({"path": str(path), "message": error})
+                if not as_json:
+                    print(f"失敗: {error}", file=sys.stderr)
                 continue
             moved += 1
             freed += by_path[path].size
             log.write("trashed", method=method, **_item_record(by_path[path]))
+        failed += len(skipped)
         log.write("done", moved=moved, failed=failed, size=freed)
-        print(f"\nゴミ箱へ移動: {moved} 件 / {_format_size(freed)}"
-              f"（失敗 {failed} 件）。容量はゴミ箱を空にすると解放されます。", file=out)
-        print(f"実行ログ: {log.path}", file=out)
+        if as_json:
+            json.dump({"moved": moved, "failed": failed, "size": freed, "errors": errors,
+                       "log": str(log.path)}, out, ensure_ascii=False)
+            print(file=out)
+        else:
+            print(f"\nゴミ箱へ移動: {moved} 件 / {_format_size(freed)}"
+                  f"（失敗 {failed} 件）。容量はゴミ箱を空にすると解放されます。", file=out)
+            print(f"実行ログ: {log.path}", file=out)
         return 1 if failed else 0
     finally:
         log.close()
