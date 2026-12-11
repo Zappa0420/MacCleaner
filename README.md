@@ -124,3 +124,10 @@ GUI のまとめ方・集計のロジック:
 ```sh
 swift test --package-path gui
 ```
+
+GUI の一覧が件数の多い階層で固まらないことの確認（すべての階層を開いて所要時間を書き出し、自動で終了します）:
+
+```sh
+open -g --env MACCLEANER_SELFTEST=/tmp/maccleaner-selftest.txt gui/build/MacCleaner.app
+cat /tmp/maccleaner-selftest.txt   # 例: rows=12955 largest_group=12883 expand_seconds=0.066 ...
+```
