@@ -215,4 +215,26 @@ final class TreeTests: XCTestCase {
         let sorted = Tree.sorted(nodes, using: [KeyPathComparator(\Node.risk, order: .reverse)])
         XCTAssertEqual(sorted[0].children?.map(\.name), ["C/x", "B", "A"])
     }
+
+    // MARK: - アプリ名からの解決
+
+    func testAppPathNamedFindsUniqueAppIncludingSubfolders() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("maccleaner-test-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let system = base.appendingPathComponent("Applications").path
+        let user = base.appendingPathComponent("UserApplications").path
+        for app in ["\(system)/Top.app", "\(system)/Utilities/Nested.app", "\(system)/Dup.app",
+                    "\(user)/Dup.app", "\(system)/Wrapper.app/Contents/Inner.app"] {
+            try fm.createDirectory(atPath: app, withIntermediateDirectories: true)
+        }
+        let roots = [system, user]
+        XCTAssertEqual(Owner.appPath(named: "Top", roots: roots), "\(system)/Top.app")
+        XCTAssertEqual(Owner.appPath(named: "Nested", roots: roots), "\(system)/Utilities/Nested.app")
+        XCTAssertNil(Owner.appPath(named: "Dup", roots: roots))  // 同名が複数あると決められない
+        XCTAssertNil(Owner.appPath(named: "Missing", roots: roots))
+        XCTAssertNil(Owner.appPath(named: "Inner", roots: roots))  // アプリの中身は探さない
+        XCTAssertNil(Owner.appPath(named: "a/b", roots: roots))
+        XCTAssertNil(Owner.appPath(named: "", roots: roots))
+    }
 }
