@@ -265,8 +265,9 @@ public enum Owner {
     /// フォルダ名がアプリ名そのものの場合に、その名前の `.app` を探す。
     ///
     /// roots の直下と、その 1 つ下のフォルダ（`/Applications/Utilities` など）を調べ、
-    /// ちょうど 1 つだけ見つかったときにそのパスを返す。見つからない場合と、
+    /// ちょうど 1 つだけ見つかったときにそのパス（リンクをたどった実体）を返す。見つからない場合と、
     /// 同名のアプリが複数あって決められない場合は nil（別アプリの項目を混ぜないため）。
+    /// 同じ実体を指すリンクは 1 つとして数える。
     public static func appPath(named name: String, roots: [String]) -> String? {
         guard !name.isEmpty, !name.contains("/") else { return nil }
         let fm = FileManager.default
@@ -282,7 +283,9 @@ public enum Owner {
             }
             for directory in directories {
                 let app = (directory as NSString).appendingPathComponent(name + ".app")
-                if fm.fileExists(atPath: app) { found.insert(app) }
+                if fm.fileExists(atPath: app) {
+                    found.insert(URL(fileURLWithPath: app).resolvingSymlinksInPath().path)
+                }
             }
         }
         return found.count == 1 ? found.first : nil

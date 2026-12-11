@@ -3,7 +3,7 @@ date: 2026-12-12
 title: GUI でフォルダ毎にまとめて表示・選択・削除できるようにする
 branch: feat-gui-folder-grouping
 status: IMPLEMENTING
-review_cycles: 2
+review_cycles: 3
 max_review_cycles: 3
 related_files:
   - gui/Package.swift
@@ -17,18 +17,18 @@ related_files:
   - README.md
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/2
-head_sha: 3fc1733
-review_artifact: tasks/reviews/20261212_080755_gui-folder-grouping_cycle1_codex.md
+head_sha: 1131669
+review_artifact: tasks/reviews/20261212_080755_gui-folder-grouping_cycle2_codex.md
 open_blockers: 0
 open_should_fix: 1
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 2/3）
+- 状態: IMPLEMENTING（レビューサイクル 3/3）
 - ブランチ: feat-gui-folder-grouping
-- PR: https://github.com/Zappa0420/MacCleaner/pull/2 / head: 3fc1733
-- 未解決の指摘: blocker 0 / should-fix 1（詳細: tasks/reviews/20261212_080755_gui-folder-grouping_cycle1_codex.md）
+- PR: https://github.com/Zappa0420/MacCleaner/pull/2 / head: 1131669
+- 未解決の指摘: blocker 0 / should-fix 1（詳細: tasks/reviews/20261212_080755_gui-folder-grouping_cycle2_codex.md）
 - 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
@@ -120,3 +120,13 @@ open_should_fix: 1
   バンドル ID から解決した場合と同じ識別子になるようパスを実体に直す。テストを追加
 
 再確認: Python 21 件・Swift 13 件成功、ビルド成功。
+
+## レビュー cycle 2 の対応（Codex、should-fix 1 件）
+
+成果物: `tasks/reviews/20261212_080755_gui-folder-grouping_cycle2_codex.md`。前回の指摘は解消を確認済み。
+
+- 同じアプリを指すリンクが別の場所にあると 2 候補に数え、まとめられなかった →
+  候補をリンクの実体にそろえてから 1 つに決まるか判定する。テストを追加
+- 実装担当の判断: 害はグループが分かれるだけで削除の安全性には影響しないが、修正が小さいため対応した
+
+再確認: Swift 13 件成功。
