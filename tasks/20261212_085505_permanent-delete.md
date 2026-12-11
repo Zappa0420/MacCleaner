@@ -2,7 +2,7 @@
 date: 2026-12-12
 title: ゴミ箱を経由せず今すぐ消去する機能を追加
 branch: feat-permanent-delete
-status: IMPLEMENTING
+status: CODE_REVIEWING
 review_cycles: 0
 max_review_cycles: 3
 related_files:
@@ -14,13 +14,16 @@ related_files:
   - gui/Sources/MacCleanerApp/ContentView.swift
   - README.md
 related_memory: []
+pr_url: https://github.com/Zappa0420/MacCleaner/pull/5
+head_sha: 0df20ab952ce5348b8370e3d8ec786f5ec097a5d
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 0/3）
+- 状態: CODE_REVIEWING（レビューサイクル 0/3）
 - ブランチ: feat-permanent-delete
-- 次のアクション: 実装と検証を進め、PRを作成する
+- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: 0df20ab952ce5348b8370e3d8ec786f5ec097a5d
+- 次のアクション: レビュー結果を確認する
 <!-- HANDOFF:END -->
 
 # 今すぐ消去する機能
