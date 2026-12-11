@@ -242,6 +242,32 @@ public enum Owner {
         }
     }
 
+    /// フォルダ名がアプリ名そのものの場合に、その名前の `.app` を探す。
+    ///
+    /// roots の直下と、その 1 つ下のフォルダ（`/Applications/Utilities` など）を調べ、
+    /// ちょうど 1 つだけ見つかったときにそのパスを返す。見つからない場合と、
+    /// 同名のアプリが複数あって決められない場合は nil（別アプリの項目を混ぜないため）。
+    public static func appPath(named name: String, roots: [String]) -> String? {
+        guard !name.isEmpty, !name.contains("/") else { return nil }
+        let fm = FileManager.default
+        var found: Set<String> = []
+        for root in roots {
+            var directories = [root]
+            for entry in (try? fm.contentsOfDirectory(atPath: root)) ?? [] where !entry.hasSuffix(".app") {
+                var isDirectory: ObjCBool = false
+                let path = (root as NSString).appendingPathComponent(entry)
+                if fm.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
+                    directories.append(path)
+                }
+            }
+            for directory in directories {
+                let app = (directory as NSString).appendingPathComponent(name + ".app")
+                if fm.fileExists(atPath: app) { found.insert(app) }
+            }
+        }
+        return found.count == 1 ? found.first : nil
+    }
+
     /// バンドル ID らしい手がかりから、アプリを探すときに試す候補を長い順に返す。
     /// 例: `com.example.app.helper` → [`com.example.app.helper`, `com.example.app`]
     /// （ヘルパーや拡張を本体のアプリにまとめるため。2 要素以下はベンダー名なので試さない）

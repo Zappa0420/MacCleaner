@@ -3,7 +3,7 @@ date: 2026-12-12
 title: GUI でフォルダ毎にまとめて表示・選択・削除できるようにする
 branch: feat-gui-folder-grouping
 status: IMPLEMENTING
-review_cycles: 1
+review_cycles: 2
 max_review_cycles: 3
 related_files:
   - gui/Package.swift
@@ -17,18 +17,18 @@ related_files:
   - README.md
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/2
-head_sha: bfe49d3
-review_artifact: tasks/reviews/20261212_080755_gui-folder-grouping_cycle0_codex.md
+head_sha: 3fc1733
+review_artifact: tasks/reviews/20261212_080755_gui-folder-grouping_cycle1_codex.md
 open_blockers: 0
-open_should_fix: 4
+open_should_fix: 1
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 1/3）
+- 状態: IMPLEMENTING（レビューサイクル 2/3）
 - ブランチ: feat-gui-folder-grouping
-- PR: https://github.com/Zappa0420/MacCleaner/pull/2 / head: bfe49d3
-- 未解決の指摘: blocker 0 / should-fix 4（詳細: tasks/reviews/20261212_080755_gui-folder-grouping_cycle0_codex.md）
+- PR: https://github.com/Zappa0420/MacCleaner/pull/2 / head: 3fc1733
+- 未解決の指摘: blocker 0 / should-fix 1（詳細: tasks/reviews/20261212_080755_gui-folder-grouping_cycle1_codex.md）
 - 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
@@ -110,3 +110,13 @@ open_should_fix: 4
 
 再確認: Python 21 件・Swift 12 件成功、ビルド成功、起動してスキャン後も動作（クラッシュ記録なし）。
 修正 2・3 は画面と実環境に依存するため自動テストはなく、目視未確認。
+
+## レビュー cycle 1 の対応（Codex、should-fix 1 件）
+
+成果物: `tasks/reviews/20261212_080755_gui-folder-grouping_cycle1_codex.md`。前回の 3 件は解消を確認済み。
+
+- アプリ名での解決がサブフォルダ内のアプリを見つけられず、同名のアプリが複数あると先に見つけた方へ割り当てていた →
+  `/Applications`・`~/Applications` の直下と 1 つ下のフォルダを調べ、1 つに決まるときだけ採用する。
+  バンドル ID から解決した場合と同じ識別子になるようパスを実体に直す。テストを追加
+
+再確認: Python 21 件・Swift 13 件成功、ビルド成功。

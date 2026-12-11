@@ -50,16 +50,14 @@ private func resolveOwner(_ key: String) -> Owner.Resolved {
     }
     for candidate in Owner.bundleIDCandidates(key) {
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: candidate) {
-            return resolved(url)
+            return resolved(url.resolvingSymlinksInPath())
         }
     }
     // フォルダ名がアプリ名そのもの（例: ログは「Google Chrome」、キャッシュは「com.google.Chrome」）
-    // の場合も同じアプリにまとめる。名前がちょうど一致する .app があるときだけ採用する
-    if !key.contains("/") {
-        for directory in ["/Applications", NSHomeDirectory() + "/Applications"] {
-            let url = URL(fileURLWithPath: directory).appendingPathComponent(key + ".app")
-            if FileManager.default.fileExists(atPath: url.path) { return resolved(url) }
-        }
+    // の場合も同じアプリにまとめる。その名前の .app が 1 つに決まるときだけ採用する。
+    // パスは実体に直し、バンドル ID から解決した場合と同じ識別子になるようにする
+    if let path = Owner.appPath(named: key, roots: ["/Applications", NSHomeDirectory() + "/Applications"]) {
+        return resolved(URL(fileURLWithPath: path).resolvingSymlinksInPath())
     }
     return Owner.Resolved(name: key, appPath: nil)
 }
