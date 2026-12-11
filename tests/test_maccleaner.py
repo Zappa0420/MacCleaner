@@ -184,6 +184,27 @@ class ScanTests(Base):
         self.assertEqual({i.path.name for i in items}, {"com.gone.agent.plist", "com.gone.args.plist"})
         self.assertTrue(all(i.risk == scanners.RISK_SAFE for i in items))
 
+    def test_agent_with_unreadable_program_dir_is_kept(self) -> None:
+        # 権限がなく起動先を確かめられない場合は、機能しないとは判定しない
+        locked = self.root / "locked"
+        make_file(locked / "tool", 1)
+        self.add_agent("com.locked.agent", Program=str(locked / "tool"))
+        self.add_agent("com.locked.missing", Program=str(locked / "missing"))
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        self.assertEqual(scanners.scan_launchagents(self.settings), [])
+
+    def test_system_launchd_labels_are_always_references(self) -> None:
+        # システム側の launchd 設定は、起動先が見つからなくても参照元として数える
+        system = self.root / "SystemLaunchDaemons"
+        system.mkdir()
+        with open(system / "com.sysvendor.daemon.plist", "wb") as fh:
+            plistlib.dump({"Label": "com.sysvendor.daemon",
+                           "Program": str(self.root / "bin/missing")}, fh)
+        self.settings.launchd_dirs.append(system)
+        make_file(self.lib / "Preferences/com.sysvendor.daemon.plist", 90)
+        self.assertEqual(scanners.scan_orphans(self.settings), [])
+
     def test_broken_agent_does_not_keep_settings_alive(self) -> None:
         # 機能しない自動起動の設定は参照元に数えず、同じアプリの設定を検出できる
         self.add_agent("com.gone.app", Program=str(self.root / "bin/missing"))
@@ -207,6 +228,17 @@ class ScanTests(Base):
             "com.gone.other.a1b2c3d4e5f6.plist",
         })
         self.assertTrue(all(i.risk == scanners.RISK_CAUTION for i in items))
+
+        # Spotlight には、Mac の識別子を除いたバンドル ID で問い合わせる。
+        # 識別子の除去が壊れると問い合わせが一致せず、アプリがあるのに検出されてしまう
+        asked: list[str] = []
+
+        def spotlight(bundle_id: str) -> bool:
+            asked.append(bundle_id)
+            return bundle_id in ("com.gone.app", "com.gone.other")
+
+        self.assertEqual(scanners.scan_orphans(self.settings, spotlight=spotlight), [])
+        self.assertEqual(sorted(asked), ["com.gone.app", "com.gone.other"])
 
     def test_leftovers(self) -> None:
         self.add_app("Installed", "com.example.Installed")

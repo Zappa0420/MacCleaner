@@ -65,6 +65,7 @@ def is_broken_agent(plist_path: Path) -> bool:
     """起動先のプログラムが存在しない（＝機能しない）launchd の設定か。
 
     「存在しない」と言い切れる場合だけ True にする。次の場合は判定できないので False:
+      - 権限がなく、起動先があるかどうかを確かめられない
       - plist が読めない、起動先の指定がない
       - 起動先が絶対パスでない（launchd が PATH から探すため、ここでは確かめられない）
       - 起動先が接続されていない外付けボリューム上にある（つなげば動く可能性がある）
@@ -75,19 +76,29 @@ def is_broken_agent(plist_path: Path) -> bool:
     parts = Path(program).parts  # ('/', 'Volumes', '<名前>', ...)
     if len(parts) >= 3 and parts[1] == "Volumes" and not os.path.exists(os.path.join(*parts[:3])):
         return False
-    return not os.path.exists(program)
+    try:
+        os.stat(program)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        # 権限不足などで確かめられない場合は「機能している」側に倒して残す
+        return False
+    return False
 
 
 def launchd_labels(settings: Settings) -> set[str]:
     labels: set[str] = set()
+    user_agents = settings.library / "LaunchAgents"
     for root in settings.launchd_dirs or []:
         try:
             entries = list(root.glob("*.plist"))
         except OSError:
             continue
         for plist in entries:
-            # 機能しない設定は参照元として数えない（数えると、その設定の残骸がいつまでも残る）
-            if is_broken_agent(plist):
+            # 利用者の LaunchAgents にある機能しない設定は、参照元として数えない
+            # （数えると、その設定の残骸がいつまでも残る）。システム側の設定は、
+            # 起動先を利用者の権限で確かめられないことがあるため、従来どおりすべて数える
+            if root == user_agents and is_broken_agent(plist):
                 continue
             # Label が読めない場合に備え、ファイル名（拡張子なし）も参照元として数える
             labels.add(plist.stem.lower())
