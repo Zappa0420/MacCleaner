@@ -103,20 +103,97 @@ final class Model: ObservableObject {
     @Published var options = Model.loadOptions() {
         didSet {
             guard options != oldValue else { return }
-            UserDefaults.standard.set(options.excludes, forKey: Self.excludesKey)
-            UserDefaults.standard.set(options.macTargets, forKey: Self.macTargetsKey)
+            let defaults = UserDefaults.standard
+            defaults.set(options.excludes, forKey: Self.excludesKey)
+            defaults.set(options.macTargets, forKey: Self.macTargetsKey)
+            defaults.set(options.disabledTargets.sorted(), forKey: Self.disabledTargetsKey)
+            defaults.set(options.disabledCategories.sorted(), forKey: Self.disabledCategoriesKey)
         }
     }
+    /// 今つながっているディスクのうち、探す場所にまだ登録していないもの（選択画面で候補として見せる）
+    @Published private(set) var otherVolumes: [String] = []
+    /// 場所ごとのディスクの種類（選択画面を開いたときと、スキャンのたびに調べ直す）
+    @Published private(set) var volumeKinds: [String: VolumeKind] = [:]
     /// 直前のスキャンで使った条件。設定を変えた後、再スキャンが必要かどうかの表示に使う
     @Published private(set) var scannedOptions: ScanOptions?
 
     private static let excludesKey = "excludes"
     private static let macTargetsKey = "macTargets"
+    private static let disabledTargetsKey = "disabledTargets"
+    private static let disabledCategoriesKey = "disabledCategories"
 
     private static func loadOptions() -> ScanOptions {
         let defaults = UserDefaults.standard
         return ScanOptions(excludes: defaults.stringArray(forKey: excludesKey) ?? [],
-                           macTargets: defaults.stringArray(forKey: macTargetsKey) ?? [])
+                           macTargets: defaults.stringArray(forKey: macTargetsKey) ?? [],
+                           disabledTargets: Set(defaults.stringArray(forKey: disabledTargetsKey) ?? []),
+                           disabledCategories: Set(defaults.stringArray(forKey: disabledCategoriesKey) ?? []))
+    }
+
+    /// path があるディスクの種類（内蔵・外付け・ネットワーク）を調べる。
+    private static func volumeKind(of path: String) -> VolumeKind {
+        let values = try? URL(fileURLWithPath: path)
+            .resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsInternalKey])
+        return VolumeKind.classify(isLocal: values?.volumeIsLocal, isInternal: values?.volumeIsInternal)
+    }
+
+    func kind(of path: String) -> VolumeKind { volumeKinds[path] ?? .builtIn }
+
+    /// つながっているディスクと、登録した場所のディスクの種類を調べ直す。
+    func refreshVolumes() {
+        let mounted = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil,
+                                                             options: [.skipHiddenVolumes]) ?? [])
+            .map(\.path)
+            .filter { $0 != "/" && !$0.hasPrefix("/System/") }
+        otherVolumes = mounted.filter { !options.macTargets.contains($0) }.sorted()
+        var kinds: [String: VolumeKind] = [:]
+        for path in options.macTargets + otherVolumes where Self.isFolder(path) {
+            kinds[path] = Self.volumeKind(of: path)
+        }
+        volumeKinds = kinds
+    }
+
+    /// 今回探す場所のうち、外付けかネットワークのディスクにあるもの
+    var warnedTargets: [String] {
+        options.enabledTargets.filter { kind(of: $0).needsWarning }
+    }
+
+    /// チェックした項目のうち、外付けかネットワークのディスクにある件数（確認ダイアログで知らせる）
+    var checkedOffDiskCount: Int {
+        ScanOptions.count(checked, under: usedOptions.enabledTargets.filter { kind(of: $0).needsWarning })
+    }
+
+    /// 場所を今回のスキャンに含めるかどうかを切り替える。候補のディスクは、含めるときに登録する
+    func setTarget(_ path: String, enabled: Bool) {
+        if enabled {
+            options.macTargets = ScanOptions.adding([path], to: options.macTargets)
+            options.disabledTargets.remove(path)
+        } else {
+            options.disabledTargets.insert(path)
+        }
+        refreshVolumes()
+    }
+
+    func removeTarget(_ path: String) {
+        options.macTargets.removeAll { $0 == path }
+        options.disabledTargets.remove(path)
+        refreshVolumes()
+    }
+
+    func setCategory(_ id: String, enabled: Bool) {
+        if enabled { options.disabledCategories.remove(id) } else { options.disabledCategories.insert(id) }
+    }
+
+    /// 選択画面を開く
+    func openSettings() {
+        refreshVolumes()
+        showingSettings = true
+    }
+
+    /// 選択画面の「スキャン開始」
+    func startScanFromSettings() {
+        showingSettings = false
+        scan()
     }
 
     /// 設定を変えたのに、まだスキャンし直していないか
@@ -143,9 +220,13 @@ final class Model: ObservableObject {
     }
 
     func addMacTargets() {
-        options.macTargets = ScanOptions.adding(
-            chooseFolders(message: "Mac 特有のファイルを探すフォルダやディスクを選んでください"),
-            to: options.macTargets)
+        let chosen = chooseFolders(message: "Mac 特有のファイルを探すフォルダやディスクを選んでください")
+        options.macTargets = ScanOptions.adding(chosen, to: options.macTargets)
+        // 選び直した場所は、今回のスキャンに含める
+        options.disabledTargets.subtract(options.macTargets.filter { path in
+            chosen.contains { ($0 as NSString).standardizingPath == path }
+        })
+        refreshVolumes()
     }
 
     func stats(_ categoryID: String) -> (count: Int, size: Int) {
@@ -227,6 +308,11 @@ final class Model: ObservableObject {
 
     func scan() {
         guard busy == nil else { return }
+        guard options.hasAnythingToScan else {
+            alert = "スキャンする場所が選ばれていません。"
+            return
+        }
+        refreshVolumes()
         busy = "スキャン中…"
         // 取り外したディスクなど、今は見つからない場所は渡さない（CLI はエラーにするため）。
         // 設定には残し、つなぎ直せばまた使えるようにする

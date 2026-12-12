@@ -32,16 +32,12 @@ struct ContentView: View {
                 .help("一覧のまとめ方を切り替えます")
             }
             ToolbarItem {
-                Button { model.showingSettings = true } label: { Label("スキャンの設定", systemImage: "gearshape") }
-                    .help("除外する場所と、Mac 特有のファイルを探す場所を指定します")
-            }
-            ToolbarItem {
-                Button { model.scan() } label: {
-                    Label(model.scanned ? "再スキャン" : "スキャン開始",
+                Button { model.openSettings() } label: {
+                    Label(model.scanned ? "再スキャン…" : "スキャン…",
                           systemImage: model.scanned ? "arrow.clockwise" : "play.fill")
                 }
                 .disabled(model.busy != nil)
-                .help(model.scanned ? "もう一度スキャンします" : "スキャンを始めます")
+                .help("スキャンする場所を選んで始めます")
             }
         }
         .sheet(isPresented: $model.showingSettings) { SettingsView(model: model) }
@@ -60,9 +56,10 @@ struct ContentView: View {
             Button("ゴミ箱へ移動") { model.removeChecked(permanent: false) }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text(model.checkedRiskyCount > 0
-                 ? "「問題なし」以外の項目が \(model.checkedRiskyCount) 件含まれています。\n完全には削除しません。ゴミ箱から元に戻せます。"
-                 : "完全には削除しません。ゴミ箱から元に戻せます。")
+            Text((model.checkedRiskyCount > 0
+                  ? "「問題なし」以外の項目が \(model.checkedRiskyCount) 件含まれています。\n完全には削除しません。ゴミ箱から元に戻せます。"
+                  : "完全には削除しません。ゴミ箱から元に戻せます。")
+                 + offDiskWarning(trash: true))
         }
         // 消去は元に戻せないので、移動とは別の確認にして、その旨をはっきり示す
         .alert(
@@ -72,9 +69,10 @@ struct ContentView: View {
             Button("消去する", role: .destructive) { model.removeChecked(permanent: true) }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text(model.checkedRiskyCount > 0
-                 ? "ゴミ箱には入らず、元に戻せません。\n「問題なし」以外の項目が \(model.checkedRiskyCount) 件含まれています。"
-                 : "ゴミ箱には入らず、元に戻せません。")
+            Text((model.checkedRiskyCount > 0
+                  ? "ゴミ箱には入らず、元に戻せません。\n「問題なし」以外の項目が \(model.checkedRiskyCount) 件含まれています。"
+                  : "ゴミ箱には入らず、元に戻せません。")
+                 + offDiskWarning(trash: false))
         }
         .alert("MacCleaner", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("OK") { model.alert = nil }
@@ -123,7 +121,7 @@ struct ContentView: View {
                 if model.optionsChangedSinceScan {
                     HStack {
                         Image(systemName: "info.circle")
-                        Text("設定を変更しました。再スキャンすると一覧に反映されます。")
+                        Text("スキャンする場所や除外の設定を変更しました。再スキャンすると一覧に反映されます。")
                         Spacer()
                         Button("再スキャン") { model.scan() }.disabled(model.busy != nil)
                     }
@@ -133,6 +131,18 @@ struct ContentView: View {
                     .background(.bar)
                 }
             }
+    }
+
+    /// チェックした項目に外付け・ネットワークのディスクのものがあるときの、確認に添える注意
+    private func offDiskWarning(trash: Bool) -> String {
+        let count = model.checkedOffDiskCount
+        guard count > 0 else { return "" }
+        var text = "\n\n外付け・ネットワークのディスクにある項目が \(count) 件含まれています。"
+        text += "共有しているディスクでは、ほかの人や機器にも影響します。"
+        if trash {
+            text += "ネットワークのディスクにはゴミ箱がないことがあり、その場合は移動できません。"
+        }
+        return text
     }
 
     /// まだスキャンしていないときの案内
@@ -148,12 +158,9 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
-            HStack {
-                Button("スキャンの設定…") { model.showingSettings = true }
-                Button("スキャン開始") { model.scan() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-            }
+            Button("スキャンする場所を選ぶ…") { model.openSettings() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
         }
         .padding(24)
     }
