@@ -103,20 +103,101 @@ final class Model: ObservableObject {
     @Published var options = Model.loadOptions() {
         didSet {
             guard options != oldValue else { return }
-            UserDefaults.standard.set(options.excludes, forKey: Self.excludesKey)
-            UserDefaults.standard.set(options.macTargets, forKey: Self.macTargetsKey)
+            let defaults = UserDefaults.standard
+            defaults.set(options.excludes, forKey: Self.excludesKey)
+            defaults.set(options.macTargets, forKey: Self.macTargetsKey)
+            defaults.set(options.disabledTargets.sorted(), forKey: Self.disabledTargetsKey)
+            defaults.set(options.disabledCategories.sorted(), forKey: Self.disabledCategoriesKey)
         }
     }
+    /// 今つながっているディスクのうち、探す場所にまだ登録していないもの（選択画面で候補として見せる）
+    @Published private(set) var otherVolumes: [String] = []
+    /// 場所ごとのディスクの種類（選択画面を開いたときと、スキャンのたびに調べ直す）
+    @Published private(set) var volumeKinds: [String: VolumeKind] = [:]
     /// 直前のスキャンで使った条件。設定を変えた後、再スキャンが必要かどうかの表示に使う
     @Published private(set) var scannedOptions: ScanOptions?
 
     private static let excludesKey = "excludes"
     private static let macTargetsKey = "macTargets"
+    private static let disabledTargetsKey = "disabledTargets"
+    private static let disabledCategoriesKey = "disabledCategories"
 
     private static func loadOptions() -> ScanOptions {
         let defaults = UserDefaults.standard
         return ScanOptions(excludes: defaults.stringArray(forKey: excludesKey) ?? [],
-                           macTargets: defaults.stringArray(forKey: macTargetsKey) ?? [])
+                           macTargets: defaults.stringArray(forKey: macTargetsKey) ?? [],
+                           disabledTargets: Set(defaults.stringArray(forKey: disabledTargetsKey) ?? []),
+                           disabledCategories: Set(defaults.stringArray(forKey: disabledCategoriesKey) ?? []))
+    }
+
+    /// path があるディスクの種類（内蔵・外付け・ネットワーク）を調べる。
+    private static func volumeKind(of path: String) -> VolumeKind {
+        let values = try? URL(fileURLWithPath: path)
+            .resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsInternalKey])
+        return VolumeKind.classify(isLocal: values?.volumeIsLocal, isInternal: values?.volumeIsInternal)
+    }
+
+    func kind(of path: String) -> VolumeKind { volumeKinds[path] ?? .builtIn }
+
+    /// つながっているディスクと、登録した場所のディスクの種類を調べ直す。
+    func refreshVolumes() {
+        let mounted = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil,
+                                                             options: [.skipHiddenVolumes]) ?? [])
+            .map(\.path)
+            .filter { $0 != "/" && !$0.hasPrefix("/System/") }
+        otherVolumes = mounted.filter { !options.macTargets.contains($0) }.sorted()
+        var kinds: [String: VolumeKind] = [:]
+        for path in options.macTargets + otherVolumes where Self.isFolder(path) {
+            kinds[path] = Self.volumeKind(of: path)
+        }
+        volumeKinds = kinds
+    }
+
+    /// 今回探す場所のうち、外付けかネットワークのディスクにあるもの
+    var warnedTargets: [String] {
+        options.enabledTargets.filter { kind(of: $0).needsWarning }
+    }
+
+    /// チェックした項目のうち、外付けかネットワークのディスクにある件数（確認ダイアログで知らせる）
+    var checkedOffDiskCount: Int {
+        // 種類は、一覧を作ったスキャンのときに調べたものを使う（その後に場所の登録を外していても、
+        // 表示中の一覧に合わせる）。分からない場所は、注意を出す側として扱う
+        ScanOptions.count(checked, under: usedOptions.enabledTargets.filter {
+            (usedKinds[$0] ?? .external).needsWarning
+        })
+    }
+
+    /// 場所を今回のスキャンに含めるかどうかを切り替える。候補のディスクは、含めるときに登録する
+    func setTarget(_ path: String, enabled: Bool) {
+        if enabled {
+            options.macTargets = ScanOptions.adding([path], to: options.macTargets)
+            options.disabledTargets.remove(path)
+        } else {
+            options.disabledTargets.insert(path)
+        }
+        refreshVolumes()
+    }
+
+    func removeTarget(_ path: String) {
+        options.macTargets.removeAll { $0 == path }
+        options.disabledTargets.remove(path)
+        refreshVolumes()
+    }
+
+    func setCategory(_ id: String, enabled: Bool) {
+        if enabled { options.disabledCategories.remove(id) } else { options.disabledCategories.insert(id) }
+    }
+
+    /// 選択画面を開く
+    func openSettings() {
+        refreshVolumes()
+        showingSettings = true
+    }
+
+    /// 選択画面の「スキャン開始」
+    func startScanFromSettings() {
+        showingSettings = false
+        scan()
     }
 
     /// 設定を変えたのに、まだスキャンし直していないか
@@ -143,9 +224,13 @@ final class Model: ObservableObject {
     }
 
     func addMacTargets() {
-        options.macTargets = ScanOptions.adding(
-            chooseFolders(message: "Mac 特有のファイルを探すフォルダやディスクを選んでください"),
-            to: options.macTargets)
+        let chosen = chooseFolders(message: "Mac 特有のファイルを探すフォルダやディスクを選んでください")
+        options.macTargets = ScanOptions.adding(chosen, to: options.macTargets)
+        // 選び直した場所は、今回のスキャンに含める
+        options.disabledTargets.subtract(options.macTargets.filter { path in
+            chosen.contains { ($0 as NSString).standardizingPath == path }
+        })
+        refreshVolumes()
     }
 
     func stats(_ categoryID: String) -> (count: Int, size: Int) {
@@ -224,23 +309,41 @@ final class Model: ObservableObject {
 
     /// 表示中の一覧を作ったときに CLI へ渡した条件
     private var usedOptions = ScanOptions()
+    /// 表示中の一覧を作ったスキャンで探した場所の、ディスクの種類
+    private var usedKinds: [String: VolumeKind] = [:]
 
-    func scan() {
+    /// スキャンする。selection を渡すと、今の選択ではなくその条件で行う
+    /// （削除後の自動の再スキャンで、表示中の一覧と同じ場所だけを探すため）。
+    func scan(selection: ScanOptions? = nil) {
         guard busy == nil else { return }
+        // 自動の再スキャンかどうか。利用者が始めたスキャンとは記録と知らせ方を変える
+        let isAutoRescan = selection != nil
+        let requested = selection ?? options
+        guard requested.hasAnythingToScan else {
+            alert = "スキャンする場所が選ばれていません。"
+            return
+        }
+        refreshVolumes()
         busy = "スキャン中…"
         // 取り外したディスクなど、今は見つからない場所は渡さない（CLI はエラーにするため）。
         // 設定には残し、つなぎ直せばまた使えるようにする
-        let (used, missing) = options.droppingMissingTargets(exists: Self.isFolder)
-        let requested = options
+        let (used, missing) = requested.droppingMissingTargets(exists: Self.isFolder)
+        let kinds = Dictionary(uniqueKeysWithValues: used.enabledTargets.map { ($0, Self.volumeKind(of: $0)) })
         Task {
             do {
                 let loaded = try await Task.detached(priority: .userInitiated) {
                     try Backend.scan(options: used).map { Row($0) }
                 }.value
                 scanned = true
-                scannedOptions = requested
+                // scannedOptions は利用者が選んだ内容と比べて「設定を変更しました」の帯を出すのに使う。
+                // 自動の再スキャンで書き換えると、選んだ内容との差が生じて帯が誤って出るため、
+                // 利用者が始めたスキャンのときだけ更新する
+                if !isAutoRescan { scannedOptions = requested }
                 usedOptions = used
-                if !missing.isEmpty {
+                usedKinds = kinds
+                // 自動の再スキャンでは知らせない。削除結果の alert を上書きしてしまううえ、
+                // 見つからない場所は削除結果のメッセージで既に知らせている
+                if !missing.isEmpty, !isAutoRescan {
                     alert = "次の場所が見つからないため、Mac 特有のファイルは探しませんでした:\n"
                         + missing.map { ScanOptions.display($0) }.joined(separator: "\n")
                 }
@@ -250,7 +353,13 @@ final class Model: ObservableObject {
                 refresh()
                 if expanded.isEmpty { resetExpansion() }
             } catch {
-                alert = error.localizedDescription
+                if isAutoRescan {
+                    // 削除後の自動の再スキャンでは、直前の削除結果の alert を上書きせず末尾に足す。
+                    // 何を削除できたかは、一覧の更新に失敗しても利用者に伝える必要があるため
+                    alert = (alert.map { $0 + "\n\n" } ?? "") + "一覧を更新できませんでした: " + error.localizedDescription
+                } else {
+                    alert = error.localizedDescription
+                }
             }
             busy = nil
         }
@@ -289,7 +398,10 @@ final class Model: ObservableObject {
             }
             busy = nil
             alert = message
-            scan()  // 移動後の状態を表示し直す
+            // 移動後の状態を表示し直す。表示中の一覧を作ったときに実際に探した条件で行う
+            // （その後に選択を変えたりディスクをつなぎ直したりしていても、一覧に無かった場所を
+            // 勝手に探さない）。今は見つからない場所は scan の中で除く
+            scan(selection: usedOptions)
         }
     }
 }
