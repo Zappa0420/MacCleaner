@@ -374,9 +374,35 @@ class DeleteTests(Base):
         target = make_file(self.home / "Documents/keep.txt", 90)
         caches = Path(os.path.realpath(self.lib / "Caches"))
         os.symlink(self.home / "Documents", caches / "swapped")
-        with mock.patch("maccleaner.trash._resolve_under_root",
-                        return_value=(caches, ("swapped", "keep.txt"))):
+        # _check（事前の検査）は差し替え前に通った、という状況にする
+        with mock.patch("maccleaner.trash._check"), \
+                mock.patch("maccleaner.trash._locate",
+                           return_value=(caches, ("swapped", "keep.txt"))):
             results = delete_many([caches / "swapped" / "keep.txt"], self.settings)
+        self.assertIsNone(results[0][1])
+        self.assertIn("消去できませんでした", results[0][2])
+        self.assertTrue(target.exists())
+
+    def test_allowed_root_replaced_by_link_is_not_followed(self) -> None:
+        # 許可された場所そのもの（Caches）がリンクに差し替えられていたら、リンク先を消さない
+        target = make_file(self.home / "Documents/keep.txt", 90)
+        os.rename(self.lib / "Caches", self.lib / "Caches.moved")
+        os.symlink(self.home / "Documents", self.lib / "Caches")
+        results = delete_many([self.lib / "Caches/keep.txt"], self.settings)
+        self.assertIsNone(results[0][1])
+        self.assertIn("消去できませんでした", results[0][2])
+        self.assertTrue(target.exists())
+
+    def test_ancestor_replaced_by_link_after_resolution_is_not_followed(self) -> None:
+        # 起点を解決した後で、その上位がリンクに差し替えられた状況を再現する
+        target = make_file(self.lib / "Caches/old.bin", 90)
+        real_home = Path(os.path.realpath(self.home))
+        alias = real_home.parent / (real_home.name + "-alias")
+        os.symlink(real_home, alias)
+        self.addCleanup(os.unlink, alias)
+        with mock.patch("maccleaner.trash._locate",
+                        return_value=(alias, ("Library", "Caches", "old.bin"))):
+            results = delete_many([self.lib / "Caches/old.bin"], self.settings)
         self.assertIsNone(results[0][1])
         self.assertIn("消去できませんでした", results[0][2])
         self.assertTrue(target.exists())
@@ -511,6 +537,21 @@ class CliTests(Base):
         self.assertEqual(self.old_log.read_bytes(), b"rewritten while waiting")
         self.assertFalse(self.orphan.exists())
         self.assertIn("消去: 1 件", out.getvalue())
+
+    def test_item_replaced_by_another_old_file_while_waiting_is_kept(self) -> None:
+        # 確認を待つ間に、同じパスへ別の古いファイルが置き直された場合。再スキャンでも検出されるが、
+        # 利用者が確認したものとは別物なので消さない
+        def answer_after_swap(_prompt: str) -> str:
+            replacement = make_file(self.old_log.with_name("replacement.tmp"), 90, b"another old log")
+            os.replace(replacement, self.old_log)
+            return "y"
+
+        out = io.StringIO()
+        code = main(["clean", "--permanent"], settings=self.settings, input_fn=answer_after_swap,
+                    out=out, use_system_trash=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.old_log.read_bytes(), b"another old log")
+        self.assertFalse(self.orphan.exists())
 
     def test_clean_permanent_declined_keeps_files(self) -> None:
         code, out, prompts = self.run_cli("clean", "--permanent", answer="")

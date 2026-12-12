@@ -116,31 +116,77 @@ def move_many(paths: list[Path], settings: Settings,
     return [(path, *results[path]) for path in paths]
 
 
+def _locate(path: Path, settings: Settings) -> tuple[Path, tuple[str, ...]]:
+    """消去のために、path を「起点の実体パス」と「起点からの要素の並び」に分ける。
+
+    起点はホームか一時フォルダ。起点だけはリンクを解決する（/var → /private/var のように
+    システムが用意したリンクがあるため）。起点より下、つまり ~/Library/Caches のような
+    許可された場所そのものは解決しない。許可された場所がリンクに差し替えられていた場合に、
+    リンク先を許可された場所として扱わないため。
+    """
+    if not path.is_absolute() or ".." in path.parts:
+        raise TrashError(f"絶対パスではありません: {path}")
+    anchors = [settings.home]
+    if settings.tmp_dir is not None:
+        anchors.append(Path(settings.tmp_dir))
+    for root in settings.allowed_roots():
+        for anchor in anchors:
+            if root != anchor and anchor not in root.parents:
+                continue
+            real_anchor = Path(os.path.realpath(anchor))
+            root_parts = root.relative_to(anchor).parts
+            # path は、起点を解決する前・後のどちらの書き方でも受け付ける
+            for base in (anchor, real_anchor):
+                lexical_root = base.joinpath(*root_parts)
+                if lexical_root in path.parents:
+                    return real_anchor, root_parts + path.relative_to(lexical_root).parts
+    raise TrashError(f"許可された場所の外にあるため処理しません: {path}")
+
+
 # ディレクトリだけを、シンボリックリンクをたどらずに開く
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _remove_tree(name: str, parent_fd: int) -> None:
+    """parent_fd のフォルダにあるフォルダ name を、中身ごと消す。リンクはたどらない。
+
+    shutil.rmtree の dir_fd 引数は Python 3.11 以降にしかないため、自前で行う。
+    階層ごとにフォルダを 1 つ開いたままにするので、極端に深い階層は開ける数の上限で
+    失敗する（その場合は消し残しをエラーとして報告する）。
+    """
+    fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        for entry in os.listdir(fd):
+            if stat.S_ISDIR(os.stat(entry, dir_fd=fd, follow_symlinks=False).st_mode):
+                _remove_tree(entry, fd)
+            else:
+                os.unlink(entry, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent_fd)
 
 
 def _delete(path: Path, settings: Settings) -> None:
     """path を完全に消去する。シンボリックリンクはリンク自体だけを消し、先はたどらない。
 
     検査してから消すまでの間に、途中のフォルダがリンクへ差し替えられると、パスの文字列で
-    消す方法では許可範囲の外を消してしまう。これを防ぐため、許可された場所を起点に
+    消す方法では許可範囲の外を消してしまう。これを防ぐため、"/" を起点に
     1 階層ずつ「リンクをたどらずに」開いていき、最後は開いたフォルダを基準に消す。
-    途中にリンクがあれば開けずに失敗する。
+    途中（許可された場所そのものや、その上位を含む）にリンクがあれば開けずに失敗する。
     """
-    real_root, parts = _resolve_under_root(path, settings)
+    real_anchor, parts = _locate(path, settings)
     fd = -1
     try:
-        fd = os.open(real_root, _DIR_FLAGS)
-        for name in parts[:-1]:
+        # O_NOFOLLOW は最後の要素にしか効かないため、"/" から 1 要素ずつ開く
+        fd = os.open("/", _DIR_FLAGS)
+        for name in real_anchor.parts[1:] + parts[:-1]:
             next_fd = os.open(name, _DIR_FLAGS, dir_fd=fd)
             os.close(fd)
             fd = next_fd
         name = parts[-1]
         # follow_symlinks=False なので、ディレクトリを指すリンクはディレクトリとは判定されない
         if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-            # rmtree は配下のリンクをたどらず、対象自体がリンクなら拒否する
-            shutil.rmtree(name, dir_fd=fd)
+            _remove_tree(name, fd)
         else:
             os.unlink(name, dir_fd=fd)
     except (OSError, NotImplementedError) as exc:

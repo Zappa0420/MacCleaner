@@ -110,6 +110,15 @@ def _read_selection(stdin: TextIO) -> set[str]:
     return set(data)
 
 
+def _identity(path: Path) -> tuple[int, int] | None:
+    """path の実体を見分ける値（デバイス番号と inode 番号）。調べられなければ None。"""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
 def main(argv: list[str] | None = None, settings: Settings | None = None,
          input_fn: Callable[[str], str] = input, out: TextIO | None = None,
          use_system_trash: bool = True, stdin: TextIO | None = None) -> int:
@@ -183,6 +192,8 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             print("実行ログを作成できないため、削除を中止しました。", file=sys.stderr)
             return 1
         if not args.yes:
+            # 確認の前後で同じ実体かを比べるための控え
+            identities = {item.path: _identity(item.path) for item in items}
             try:
                 risky = sum(1 for i in items if i.risk != RISK_SAFE)
                 warning = f"「問題なし」以外の項目が {risky} 件含まれています。" if risky else ""
@@ -197,8 +208,11 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
                 print("中止しました。何も変更していません。", file=out)
                 return 0
             # 確認を待っている間に状況が変わっていることがある（アプリがキャッシュを作り直すなど）。
-            # 答えを受けた時点でもう一度スキャンし、今も検出される項目だけを処理する
-            still_found = {str(i.path) for i in scan(settings, categories)}
+            # 答えを受けた時点でもう一度スキャンし、今も検出され、かつ確認した時と同じ実体
+            # （同じパスに別のファイルが置き直されていない）の項目だけを処理する
+            still_found = {str(i.path) for i in scan(settings, categories)
+                           if i.path in identities and identities[i.path] is not None
+                           and _identity(i.path) == identities[i.path]}
             for item in items:
                 if str(item.path) not in still_found:
                     entry = {"path": str(item.path),

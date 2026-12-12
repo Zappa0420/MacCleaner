@@ -3,7 +3,7 @@ date: 2026-12-12
 title: ゴミ箱を経由せず今すぐ消去する機能を追加
 branch: feat-permanent-delete
 status: IMPLEMENTING
-review_cycles: 1
+review_cycles: 2
 max_review_cycles: 3
 related_files:
   - maccleaner/trash.py
@@ -15,18 +15,18 @@ related_files:
   - README.md
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/5
-head_sha: c0f5328
-review_artifact: tasks/reviews/20261212_085505_permanent-delete_cycle0_codex.md
+head_sha: cc7d59c
+review_artifact: tasks/reviews/20261212_085505_permanent-delete_cycle1_codex.md
 open_blockers: 1
-open_should_fix: 3
+open_should_fix: 1
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 1/3）
+- 状態: IMPLEMENTING（レビューサイクル 2/3）
 - ブランチ: feat-permanent-delete
-- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: c0f5328
-- 未解決の指摘: blocker 1 / should-fix 3（詳細: tasks/reviews/20261212_085505_permanent-delete_cycle0_codex.md）
+- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: cc7d59c
+- 未解決の指摘: blocker 1 / should-fix 1（詳細: tasks/reviews/20261212_085505_permanent-delete_cycle1_codex.md）
 - 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
@@ -89,3 +89,18 @@ open_should_fix: 3
 
 再確認: Python 42 件・Swift 13 件成功、ビルド成功。
 GUI での移動・消去・キャンセルの操作確認は未実施（指摘 4 の後半）。画面を操作する手段がないため。
+
+## レビュー cycle 1 の対応（Codex、blocker 1 件・should-fix 1 件）
+
+成果物: `tasks/reviews/20261212_085505_permanent-delete_cycle1_codex.md`
+
+1. （blocker）許可された場所そのものや、その上位がリンクに差し替えられると範囲外へ誘導され得る →
+   `/` を起点に全階層をリンクをたどらずに開く。リンクを解決するのは起点（ホーム、一時フォルダ）だけで、
+   `~/Library/Caches` などの許可された場所は解決しない。差し替えを再現するテストを 2 件追加
+   - 影響: 許可された場所自体をリンクにしている環境では「今すぐ消去」は失敗する（ゴミ箱への移動は従来どおり）
+2. 再スキャンで同じパスに置き直された別のファイルを見分けていない → 確認の前後でデバイス番号と inode 番号を比べ、
+   違えば処理しない。テストを追加
+3. （自分で見つけた不具合）cycle 0 の修正で使った `shutil.rmtree(dir_fd=)` は Python 3.11 以降にしかなく、
+   3.9 ではフォルダの消去が失敗していた → 自前の処理に置き換えた
+
+再確認: Python 45 件成功（3.13 と 3.9 の両方）。Swift 側は変更なし。
