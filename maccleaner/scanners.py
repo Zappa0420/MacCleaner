@@ -156,6 +156,10 @@ def scan_logs(settings: Settings) -> list[Item]:
     items: list[Item] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [d for d in dirnames if not _is_protected(d)]
+        if _has_undeletable_flag(Path(dirpath)):
+            # 変更できない印の付いたフォルダからは中身を取り除けないので、配下ごと探さない
+            dirnames[:] = []
+            continue
         for name in filenames:
             path = Path(dirpath) / name
             try:
@@ -323,11 +327,14 @@ def scan(settings: Settings, categories: tuple[str, ...] = CATEGORIES) -> list[I
     items: list[Item] = []
     for category in categories:
         items.extend(_SCANNERS[category](settings))
-    return [item for item in items if not _has_undeletable_flag(item.path)]
+    # 項目そのものか、それを入れているフォルダに消せない印があれば外す
+    # （フォルダに「変更できない」印があると、中の項目は取り除けない）
+    return [item for item in items
+            if not _has_undeletable_flag(item.path) and not _has_undeletable_flag(item.path.parent)]
 
 
 def _has_undeletable_flag(path: Path) -> bool:
-    """項目そのものに消せない印が付いているか（中身まで調べない種類の検出のための最後の確認）。"""
+    """path そのものに消せない印が付いているか。"""
     try:
         return is_undeletable(os.lstat(path))
     except OSError:

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import plistlib
+import stat
 import shutil
 import tempfile
 import time
@@ -115,10 +116,29 @@ class ScanTests(Base):
 
     def protect(self, path: Path) -> None:
         """path に「変更できない」印を付ける（テスト後に外す）。"""
-        import stat as stat_module
-        os.chflags(path, stat_module.UF_IMMUTABLE)
+        os.chflags(path, stat.UF_IMMUTABLE)
         self.addCleanup(os.chflags, path, 0)
 
+    def test_undeletable_flags_are_recognized(self) -> None:
+        # 実際に印を付けられない環境でも判定を確かめられるよう、stat の結果を模した値で調べる
+        from types import SimpleNamespace
+        for flag in (stat.UF_IMMUTABLE, stat.SF_IMMUTABLE, stat.UF_NOUNLINK, stat.SF_NOUNLINK, 0x00080000):
+            self.assertTrue(scanners.is_undeletable(SimpleNamespace(st_flags=flag)))
+        self.assertFalse(scanners.is_undeletable(SimpleNamespace(st_flags=0)))
+        self.assertFalse(scanners.is_undeletable(SimpleNamespace(st_flags=stat.UF_HIDDEN)))
+        self.assertFalse(scanners.is_undeletable(SimpleNamespace()))  # st_flags がない環境
+
+    @unittest.skipUnless(hasattr(os, "chflags"), "chflags がない環境")
+    def test_logs_under_immutable_folder_are_skipped(self) -> None:
+        # 変更できない印の付いたフォルダの中のログは取り除けないので、検出しない
+        make_file(self.lib / "Logs/locked/app.log", 30)
+        make_file(self.lib / "Logs/locked/sub/deep.log", 30)
+        make_file(self.lib / "Logs/open/app.log", 30)
+        self.protect(self.lib / "Logs/locked")
+        found = self.paths(scanners.scan(self.settings, ("logs",)))
+        self.assertEqual(found, {"home/Library/Logs/open/app.log"})
+
+    @unittest.skipUnless(hasattr(os, "chflags"), "chflags がない環境")
     def test_temp_skips_items_marked_undeletable(self) -> None:
         # システムが守っているフォルダ（消せない印つき）は、消そうとしても失敗するので検出しない
         make_file(self.tmp / "protected-dir/data", 10)
@@ -132,6 +152,7 @@ class ScanTests(Base):
         make_file(self.tmp / "stale", 10)
         self.assertEqual(self.paths(scanners.scan_temp(self.settings)), {"T/stale"})
 
+    @unittest.skipUnless(hasattr(os, "chflags"), "chflags がない環境")
     def test_scan_skips_undeletable_log_file(self) -> None:
         log = make_file(self.lib / "Logs/locked.log", 30)
         self.protect(log)
