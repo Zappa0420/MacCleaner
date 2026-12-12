@@ -8,6 +8,7 @@ macOS の不要ファイルを検出し、確認のうえゴミ箱へ移すツ�
 検出結果をアイコン・種類・更新日・サイズ・場所つきの一覧で表示し、チェックを付けた項目だけをゴミ箱へ移します。
 
 ```sh
+sh gui/setup.sh                     # ビルドに必要なものを確認（足りなければ入れ方を案内）
 sh gui/build-app.sh                 # gui/build/MacCleaner.app を作成（Xcode か Command Line Tools が必要。アプリは macOS 14 以上）
 open gui/build/MacCleaner.app
 ```

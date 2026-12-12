@@ -2,12 +2,13 @@
 date: 2026-12-12
 title: Command Line Tools だけの Mac でも GUI をビルドできるようにする
 branch: fix-build-without-xcode
-status: DONE
+status: IMPLEMENTING
 review_cycles: 0
 max_review_cycles: 3
 related_files:
   - gui/Sources/MacCleanerApp/ContentView.swift
   - gui/Sources/MacCleanerApp/Model.swift
+  - gui/setup.sh
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/7
 head_sha: 0cf0555
@@ -16,11 +17,11 @@ review_artifact: tasks/reviews/20261212_121437_fix-build-without-xcode_cycle0_co
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: DONE（レビューサイクル 0/3）
+- 状態: IMPLEMENTING（レビューサイクル 0/3）
 - ブランチ: fix-build-without-xcode
 - PR: https://github.com/Zappa0420/MacCleaner/pull/7 / head: 0cf0555
 - 未解決の指摘: blocker 0 / should-fix 0（詳細: tasks/reviews/20261212_121437_fix-build-without-xcode_cycle0_codex.md）
-- 次のアクション: 完了（マージはユーザー確認後）
+- 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
 # Command Line Tools だけでのビルド
@@ -63,3 +64,10 @@ Command Line Tools のプラグインは 2 つ（Observation、Swift）だけで
 - Xcode のツールチェーン: `swift test` 13 件成功、`sh gui/build-app.sh` 成功
 - 未確認: 確認ダイアログの画面での動作、ユーザーの別 PC でのビルド
 - 注意: `swift test` は XCTest が要るため、Command Line Tools だけの Mac では実行できない可能性がある（未確認）
+
+## 追加: セットアップ用スクリプト（ユーザーの提案）
+
+- `gui/setup.sh`: ビルドに必要なもの（macOS 14 以上、開発ツール、Swift 5.9 以上、SDK、Python 3.9 以上）を調べ、
+  足りなければ入れ方を案内する。開発ツールがなければインストール画面を開く。それ以外は何も変更しない
+- 検証: Xcode と Command Line Tools の両方を指定して実行し、すべて OK になることを確認。
+  開発ツールがない状態での動作（インストール画面を開く分岐）は未確認
