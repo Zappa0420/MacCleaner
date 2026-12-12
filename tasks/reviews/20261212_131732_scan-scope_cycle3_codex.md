@@ -5,6 +5,7 @@
 - packet_bytes: 34970
 - 送信範囲: 増分の差分、前回の成果物、関連ファイル `gui/Sources/MacCleanerApp/ContentView.swift`、タスク記録。「Project overview」の本文とメモリは除外
 - 結果: should-fix 3 件
+- 注: 「指摘なし」の後に再開した追加分への 1 回目のレビュー。Codex の本文は、これを「cycle 2」と表記している
 
 以下は Codex の出力（原文）。
 
