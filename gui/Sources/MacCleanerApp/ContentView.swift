@@ -8,8 +8,9 @@ private func formatSize(_ size: Int) -> String {
 
 struct ContentView: View {
     @StateObject private var model = Model()
-    @State private var confirming = false  // ゴミ箱へ移動の確認
-    @State private var confirmingDelete = false  // 今すぐ消去の確認
+    // 確認ダイアログの表示状態は model に置く。@State は使わない:
+    // 新しい SDK では @State がマクロで、その展開に必要なプラグインが Xcode にしか入っておらず、
+    // Command Line Tools だけの Mac ではビルドできないため
 
     var body: some View {
         NavigationSplitView {
@@ -44,7 +45,7 @@ struct ContentView: View {
         }
         .confirmationDialog(
             "チェックした \(model.checked.count) 件（\(formatSize(model.checkedSize))）をゴミ箱へ移動しますか？",
-            isPresented: $confirming
+            isPresented: $model.confirmingTrash
         ) {
             // 元に戻せる操作なので通常のボタンにし、元に戻せない「消去する」（赤）と見分けられるようにする
             Button("ゴミ箱へ移動") { model.removeChecked(permanent: false) }
@@ -57,7 +58,7 @@ struct ContentView: View {
         // 消去は元に戻せないので、移動とは別の確認にして、その旨をはっきり示す
         .alert(
             "チェックした \(model.checked.count) 件（\(formatSize(model.checkedSize))）を今すぐ消去しますか？",
-            isPresented: $confirmingDelete
+            isPresented: $model.confirmingDelete
         ) {
             Button("消去する", role: .destructive) { model.removeChecked(permanent: true) }
             Button("キャンセル", role: .cancel) {}
@@ -128,10 +129,10 @@ struct ContentView: View {
             Text("チェック: \(model.checked.count) 件 / \(formatSize(model.checkedSize))")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-            Button("今すぐ消去…", role: .destructive) { confirmingDelete = true }
+            Button("今すぐ消去…", role: .destructive) { model.confirmingDelete = true }
                 .disabled(model.checked.isEmpty || model.busy != nil)
                 .help("ゴミ箱へ移さず、完全に消去します（元に戻せません）")
-            Button("ゴミ箱へ移動…") { confirming = true }
+            Button("ゴミ箱へ移動…") { model.confirmingTrash = true }
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(model.checked.isEmpty || model.busy != nil)
                 .buttonStyle(.borderedProminent)
