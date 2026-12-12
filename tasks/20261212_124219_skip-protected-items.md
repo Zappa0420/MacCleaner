@@ -1,0 +1,47 @@
+---
+date: 2026-12-12
+title: システムが守っていて消せない項目を検出から外す
+branch: fix-skip-protected-items
+status: IMPLEMENTING
+review_cycles: 0
+max_review_cycles: 3
+related_files:
+  - maccleaner/scanners.py
+related_memory: []
+---
+
+<!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
+## 引き継ぎ
+- 状態: IMPLEMENTING（レビューサイクル 0/3）
+- ブランチ: fix-skip-protected-items
+- 次のアクション: 実装と検証を進め、PRを作成する
+<!-- HANDOFF:END -->
+
+# 消せない項目の除外
+
+## 目的
+
+ユーザーの報告: 一時ファイルの消去で「利用中のものは消せない」エラーが出た。原因を調べて見直す。
+
+## 原因
+
+実行ログでは、消去 14,042 件のうち 19 件が `Operation not permitted` で失敗していた。19 件はすべて一時フォルダ直下の
+サービス名のフォルダ（`AUHostingService`、`talagent` など）で、システムが「消せない」印（`SF_NOUNLINK`）と
+`com.apple.rootless` 属性を付けて守っている。利用者の権限では消せないため、何度実行しても失敗する。
+
+## 対応
+
+- 検出の時点で、消せない印（`UF_IMMUTABLE`・`SF_IMMUTABLE`・`UF_NOUNLINK`・`SF_NOUNLINK`・`SF_RESTRICTED`）が
+  付いた項目を対象から外す。フォルダの中に 1 つでも含まれていれば、フォルダごと外す
+- ルーター（Ollama）への依頼は省略した（原因と対応が実行ログから確定しており、設計の余地がないため）
+
+## 受け入れ条件
+
+- [x] 消せない印の付いた項目が検出結果に出ない（ファイル、フォルダ、フォルダの中の 1 件）
+- [x] 実機で、失敗した 19 件が検出されなくなる
+
+## 検証結果（実装担当）
+
+- Python のテスト 52 件成功（3.13 と 3.9）。印を付けたファイル・フォルダを使うテストを 2 件追加
+- 実機の一時フォルダをスキャンし、19 件が出なくなったことを確認（検出 0 件）
+- 対象外: 印は付いていないが、他のプロセスが開いているファイル。開いていても消去は成功するため、今回の失敗の原因ではない

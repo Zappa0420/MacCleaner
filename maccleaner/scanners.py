@@ -91,16 +91,31 @@ def _disk_size(st: os.stat_result) -> int:
     return st.st_blocks * 512
 
 
+# 「消せない」「変更できない」を表すファイルの印（chflags のフラグ）。
+# macOS は、システムのサービスごとの一時フォルダなどに SF_NOUNLINK や SF_RESTRICTED を付けて守っている。
+# これらは利用者の権限では消せない（Operation not permitted）ので、最初から検出しない。
+_SF_RESTRICTED = 0x00080000  # システム整合性保護（SIP）の対象。stat モジュールに定数がない版がある
+_UNDELETABLE_FLAGS = (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE | stat.UF_NOUNLINK | stat.SF_NOUNLINK
+                      | _SF_RESTRICTED)
+
+
+def is_undeletable(st: os.stat_result) -> bool:
+    """システムや利用者が「消せない」印を付けた項目か。"""
+    return bool(getattr(st, "st_flags", 0) & _UNDELETABLE_FLAGS)
+
+
 def tree_stats(path: Path) -> tuple[int, float] | None:
     """path 配下の合計サイズと最新の更新時刻を返す。
 
     シンボリックリンクはたどらない。読めない項目や、ソケット・FIFO など
     通常ファイル以外が含まれる場合は「使用中かもしれない」ので None を返し、
-    呼び出し側で対象外にする。
+    呼び出し側で対象外にする。消せない印が付いた項目を含む場合も同じ。
     """
     try:
         st = os.lstat(path)
     except OSError:
+        return None
+    if is_undeletable(st):
         return None
     mode = st.st_mode
     if stat.S_ISLNK(mode) or stat.S_ISREG(mode):
@@ -308,4 +323,12 @@ def scan(settings: Settings, categories: tuple[str, ...] = CATEGORIES) -> list[I
     items: list[Item] = []
     for category in categories:
         items.extend(_SCANNERS[category](settings))
-    return items
+    return [item for item in items if not _has_undeletable_flag(item.path)]
+
+
+def _has_undeletable_flag(path: Path) -> bool:
+    """項目そのものに消せない印が付いているか（中身まで調べない種類の検出のための最後の確認）。"""
+    try:
+        return is_undeletable(os.lstat(path))
+    except OSError:
+        return False
