@@ -102,8 +102,8 @@ struct ContentView: View {
             model.scan()
         case "confirm", "confirm-delete":
             model.scan()
-            // スキャン（別の Task で進む）が終わるまで待つ
-            while model.busy != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            // スキャン（別の Task で進む）が終わるまで待つ。キャンセルされたら何もしない
+            guard await waitWhileBusy() else { return }
             // 選択が空なら確認の画面は出さない（撮影と終了は下で続ける）
             if !model.checked.isEmpty {
                 if env["MACCLEANER_SHOW"] == "confirm" {
@@ -119,11 +119,37 @@ struct ContentView: View {
         // 外から screencapture で撮るには画面収録の許可が要るため、アプリ自身が自分のウィンドウを描いて保存する
         guard let prefix = env["MACCLEANER_SHOT"], !prefix.isEmpty else { return }
         // スキャンの終了を待ち、さらにシートや確認の画面の表示アニメーションが済むまで待つ
-        while model.busy != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        _ = Snapshot.saveAllWindows(prefix: prefix)
-        // シートや確認の画面が開いていると NSApp.terminate では終了しないため、直ちにプロセスを終える
-        exit(0)
+        // キャンセルされたら（ビューが閉じられた等）撮影も終了もしない
+        guard await waitWhileBusy() else { return }
+        do {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        } catch {
+            return
+        }
+        // シートや確認の画面が開いていると NSApp.terminate では終了しないため、直ちにプロセスを終える。
+        // 1 枚も保存できなかったときは、呼び出し元が気づけるよう失敗の終了コードにする
+        do {
+            _ = try Snapshot.saveAllWindows(prefix: prefix)
+            exit(0)
+        } catch {
+            let message = "画面の保存に失敗しました: \(prefix): \(error.localizedDescription)\n"
+            FileHandle.standardError.write(Data(message.utf8))
+            exit(1)
+        }
+    }
+
+    /// スキャンが終わるまで待つ。途中でキャンセルされたら false を返す
+    private func waitWhileBusy() async -> Bool {
+        while model.busy != nil {
+            if Task.isCancelled { return false }
+            // キャンセル時は Task.sleep が投げるので、握りつぶさず待機をやめる
+            do {
+                try await Task.sleep(nanoseconds: 100_000_000)
+            } catch {
+                return false
+            }
+        }
+        return !Task.isCancelled
     }
 
     private var sidebar: some View {
