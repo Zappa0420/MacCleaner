@@ -2,7 +2,7 @@
 date: 2026-12-12
 title: ゴミ箱を経由せず今すぐ消去する機能を追加
 branch: feat-permanent-delete
-status: IMPLEMENTING
+status: ESCALATED_TO_HUMAN
 review_cycles: 3
 max_review_cycles: 3
 related_files:
@@ -15,19 +15,19 @@ related_files:
   - README.md
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/5
-head_sha: c0a51a0
-review_artifact: tasks/reviews/20261212_085505_permanent-delete_cycle2_codex.md
-open_blockers: 1
-open_should_fix: 1
+head_sha: f100d3b
+review_artifact: tasks/reviews/20261212_085505_permanent-delete_cycle3_codex.md
+open_blockers: 0
+open_should_fix: 2
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 3/3）
+- 状態: ESCALATED_TO_HUMAN（レビューサイクル 3/3）
 - ブランチ: feat-permanent-delete
-- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: c0a51a0
-- 未解決の指摘: blocker 1 / should-fix 1（詳細: tasks/reviews/20261212_085505_permanent-delete_cycle2_codex.md）
-- 次のアクション: 実装と検証を進め、PRを作成する
+- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: f100d3b
+- 未解決の指摘: blocker 0 / should-fix 2（詳細: tasks/reviews/20261212_085505_permanent-delete_cycle3_codex.md）
+- 次のアクション: ユーザーの判断を待つ
 <!-- HANDOFF:END -->
 
 # 今すぐ消去する機能
@@ -116,3 +116,12 @@ GUI での移動・消去・キャンセルの操作確認は未実施（指摘 
    - 残る範囲: GUI は確認を別プロセス（画面）で取るため、控えは `clean` の再スキャン時点のもの
 
 再確認: Python 47 件成功（3.13 と 3.9）。Swift 側は変更なし。
+
+## レビュー cycle 3 の結果（Codex、最終。blocker 0 件・should-fix 2 件）
+
+成果物: `tasks/reviews/20261212_085505_permanent-delete_cycle3_codex.md`
+
+- 前回の blocker は解消と判定された
+- 残り 1: 検出時に実体の控えを取れなかった項目（その瞬間に消えていた等）が、照合なしで消去に進む
+- 残り 2: 追加したテストが `delete_many()` を直接呼んでおり、`main()` からの受け渡しを確かめていない
+- 修正の上限（3 回）に達したため、自動の修正はここで止め、対応をユーザーの判断に委ねる
