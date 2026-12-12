@@ -12,7 +12,7 @@ from . import __version__
 from .config import CATEGORIES, CATEGORY_LABELS, Settings
 from .runlog import RunLog
 from .scanners import RISK_LABELS, RISK_SAFE, Item, scan
-from .trash import delete_many, move_many
+from .trash import delete_many, move_many, resolve_anchors
 
 _PREVIEW_ROWS = 10  # --all を付けないときにカテゴリごとに表示する件数
 
@@ -148,12 +148,16 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
 
     log = RunLog(settings, args.command)
     try:
+        # 消去の起点はスキャンの前に確定し、消去まで同じものを使う
+        anchors = resolve_anchors(settings)
         items = scan(settings, categories)
         skipped: list[str] = []
         if selection is not None:
             # 渡されたパスをそのまま信用せず、今回のスキャンでも検出されたものだけを対象にする
             skipped = sorted(selection - {str(i.path) for i in items})
             items = [i for i in items if str(i.path) in selection]
+        # 検出した時点の実体の控え。確認の後と、消去の直前に比べ直す
+        identities = {item.path: _identity(item.path) for item in items}
         log.write("scan", categories=list(categories), count=len(items),
                   total_size=sum(i.size for i in items))
         for item in items:
@@ -192,8 +196,6 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             print("実行ログを作成できないため、削除を中止しました。", file=sys.stderr)
             return 1
         if not args.yes:
-            # 確認の前後で同じ実体かを比べるための控え
-            identities = {item.path: _identity(item.path) for item in items}
             try:
                 risky = sum(1 for i in items if i.risk != RISK_SAFE)
                 warning = f"「問題なし」以外の項目が {risky} 件含まれています。" if risky else ""
@@ -226,7 +228,8 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
         moved = failed = freed = 0
         by_path = {item.path: item for item in items}
         paths = [i.path for i in items]
-        results = (delete_many(paths, settings) if permanent
+        known = {path: ident for path, ident in identities.items() if ident is not None}
+        results = (delete_many(paths, settings, anchors, known) if permanent
                    else move_many(paths, settings, use_system_trash))
         for path, method, error in results:
             if error is not None:

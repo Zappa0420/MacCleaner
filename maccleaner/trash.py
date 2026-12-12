@@ -116,7 +116,20 @@ def move_many(paths: list[Path], settings: Settings,
     return [(path, *results[path]) for path in paths]
 
 
-def _locate(path: Path, settings: Settings) -> tuple[Path, tuple[str, ...]]:
+def resolve_anchors(settings: Settings) -> dict[Path, Path]:
+    """消去の起点（ホームと一時フォルダ）と、その実体パスの対応を返す。
+
+    スキャンの前に 1 回だけ呼び、その結果を消去まで使い回す。消去のたびに解決し直すと、
+    スキャンの後で起点のリンク先が変えられたときに、別の場所を起点にしてしまうため。
+    """
+    anchors = [settings.home]
+    if settings.tmp_dir is not None:
+        anchors.append(Path(settings.tmp_dir))
+    return {anchor: Path(os.path.realpath(anchor)) for anchor in anchors}
+
+
+def _locate(path: Path, settings: Settings,
+            anchors: dict[Path, Path]) -> tuple[Path, tuple[str, ...]]:
     """消去のために、path を「起点の実体パス」と「起点からの要素の並び」に分ける。
 
     起点はホームか一時フォルダ。起点だけはリンクを解決する（/var → /private/var のように
@@ -126,14 +139,10 @@ def _locate(path: Path, settings: Settings) -> tuple[Path, tuple[str, ...]]:
     """
     if not path.is_absolute() or ".." in path.parts:
         raise TrashError(f"絶対パスではありません: {path}")
-    anchors = [settings.home]
-    if settings.tmp_dir is not None:
-        anchors.append(Path(settings.tmp_dir))
     for root in settings.allowed_roots():
-        for anchor in anchors:
+        for anchor, real_anchor in anchors.items():
             if root != anchor and anchor not in root.parents:
                 continue
-            real_anchor = Path(os.path.realpath(anchor))
             root_parts = root.relative_to(anchor).parts
             # path は、起点を解決する前・後のどちらの書き方でも受け付ける
             for base in (anchor, real_anchor):
@@ -166,15 +175,19 @@ def _remove_tree(name: str, parent_fd: int) -> None:
     os.rmdir(name, dir_fd=parent_fd)
 
 
-def _delete(path: Path, settings: Settings) -> None:
+def _delete(path: Path, settings: Settings, anchors: dict[Path, Path],
+            identity: tuple[int, int] | None) -> None:
     """path を完全に消去する。シンボリックリンクはリンク自体だけを消し、先はたどらない。
 
     検査してから消すまでの間に、途中のフォルダがリンクへ差し替えられると、パスの文字列で
     消す方法では許可範囲の外を消してしまう。これを防ぐため、"/" を起点に
     1 階層ずつ「リンクをたどらずに」開いていき、最後は開いたフォルダを基準に消す。
     途中（許可された場所そのものや、その上位を含む）にリンクがあれば開けずに失敗する。
+
+    identity（確認した時点のデバイス番号と inode 番号）があれば、消す直前に、開いたフォルダを
+    基準に比べ直す。同じパスに別のものが置き直されていたら消さない。
     """
-    real_anchor, parts = _locate(path, settings)
+    real_anchor, parts = _locate(path, settings, anchors)
     fd = -1
     try:
         # O_NOFOLLOW は最後の要素にしか効かないため、"/" から 1 要素ずつ開く
@@ -185,7 +198,10 @@ def _delete(path: Path, settings: Settings) -> None:
             fd = next_fd
         name = parts[-1]
         # follow_symlinks=False なので、ディレクトリを指すリンクはディレクトリとは判定されない
-        if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if identity is not None and (info.st_dev, info.st_ino) != identity:
+            raise TrashError(f"確認した時と別のものに置き換わっているため、消去しませんでした: {path}")
+        if stat.S_ISDIR(info.st_mode):
             _remove_tree(name, fd)
         else:
             os.unlink(name, dir_fd=fd)
@@ -196,17 +212,22 @@ def _delete(path: Path, settings: Settings) -> None:
             os.close(fd)
 
 
-def delete_many(paths: list[Path], settings: Settings) -> list[tuple[Path, str | None, str | None]]:
+def delete_many(paths: list[Path], settings: Settings,
+                anchors: dict[Path, Path] | None = None,
+                identities: dict[Path, tuple[int, int]] | None = None,
+                ) -> list[tuple[Path, str | None, str | None]]:
     """paths を完全に消去し、(パス, 方法, エラー) を入力順に返す。元には戻せない。
 
     ゴミ箱への移動と同じ検査を 1 件ずつ、消す直前に行う。途中で失敗した項目は
     エラーとして返し、残りの項目の処理は続ける。
     """
+    if anchors is None:
+        anchors = resolve_anchors(settings)
     results: list[tuple[Path, str | None, str | None]] = []
     for path in paths:
         try:
             _check(path, settings)
-            _delete(path, settings)
+            _delete(path, settings, anchors, (identities or {}).get(path))
         except TrashError as exc:
             results.append((path, None, str(exc)))
         else:

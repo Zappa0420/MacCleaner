@@ -16,7 +16,7 @@ from maccleaner import scanners
 from maccleaner.cli import main
 from maccleaner.config import Settings
 from maccleaner.refs import is_referenced
-from maccleaner.trash import TrashError, delete_many, ensure_allowed, move_to_trash
+from maccleaner.trash import TrashError, delete_many, ensure_allowed, move_to_trash, resolve_anchors
 
 DAY = 86400
 
@@ -392,6 +392,30 @@ class DeleteTests(Base):
         self.assertIsNone(results[0][1])
         self.assertIn("消去できませんでした", results[0][2])
         self.assertTrue(target.exists())
+
+    def test_anchor_redirected_after_scan_is_not_followed(self) -> None:
+        # スキャンの後で、起点（ホーム）が別の場所を指すリンクに差し替えられた場合。
+        # スキャン前に確定した起点を使うので、差し替え先のファイルは消さない
+        anchors = resolve_anchors(self.settings)
+        other = self.home.parent / "other-home"
+        target = make_file(other / "Library/Caches/old.bin", 90)
+        os.rename(self.home, self.home.parent / "home.moved")
+        os.symlink(other, self.home)
+        results = delete_many([self.lib / "Caches/old.bin"], self.settings, anchors)
+        self.assertIsNone(results[0][1])
+        self.assertIn("消去できませんでした", results[0][2])
+        self.assertTrue(target.exists())
+
+    def test_item_replaced_just_before_deletion_is_kept(self) -> None:
+        # 確認した時の控え（identity）と違うものが同じパスにあれば消さない
+        first = make_file(self.lib / "Caches/a.bin", 90)
+        identity = (os.lstat(first).st_dev, os.lstat(first).st_ino)
+        replacement = make_file(self.lib / "Caches/b.bin", 90, b"new content")
+        os.replace(replacement, first)
+        results = delete_many([first], self.settings, identities={first: identity})
+        self.assertIsNone(results[0][1])
+        self.assertIn("置き換わっている", results[0][2])
+        self.assertEqual(first.read_bytes(), b"new content")
 
     def test_ancestor_replaced_by_link_after_resolution_is_not_followed(self) -> None:
         # 起点を解決した後で、その上位がリンクに差し替えられた状況を再現する

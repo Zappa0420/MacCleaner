@@ -3,7 +3,7 @@ date: 2026-12-12
 title: ゴミ箱を経由せず今すぐ消去する機能を追加
 branch: feat-permanent-delete
 status: IMPLEMENTING
-review_cycles: 2
+review_cycles: 3
 max_review_cycles: 3
 related_files:
   - maccleaner/trash.py
@@ -15,18 +15,18 @@ related_files:
   - README.md
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/5
-head_sha: cc7d59c
-review_artifact: tasks/reviews/20261212_085505_permanent-delete_cycle1_codex.md
+head_sha: c0a51a0
+review_artifact: tasks/reviews/20261212_085505_permanent-delete_cycle2_codex.md
 open_blockers: 1
 open_should_fix: 1
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 2/3）
+- 状態: IMPLEMENTING（レビューサイクル 3/3）
 - ブランチ: feat-permanent-delete
-- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: cc7d59c
-- 未解決の指摘: blocker 1 / should-fix 1（詳細: tasks/reviews/20261212_085505_permanent-delete_cycle1_codex.md）
+- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: c0a51a0
+- 未解決の指摘: blocker 1 / should-fix 1（詳細: tasks/reviews/20261212_085505_permanent-delete_cycle2_codex.md）
 - 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
@@ -104,3 +104,15 @@ GUI での移動・消去・キャンセルの操作確認は未実施（指摘 
    3.9 ではフォルダの消去が失敗していた → 自前の処理に置き換えた
 
 再確認: Python 45 件成功（3.13 と 3.9 の両方）。Swift 側は変更なし。
+
+## レビュー cycle 2 の対応（Codex、blocker 1 件・should-fix 1 件）
+
+成果物: `tasks/reviews/20261212_085505_permanent-delete_cycle2_codex.md`
+
+1. （blocker）起点（ホーム、一時フォルダ）を消去のたびに解決し直すため、スキャン後にリンク先が変わると
+   新しい場所を起点にしてしまう → スキャンの前に 1 回だけ解決し、消去まで同じ結果を使う。テストを追加
+2. 確認後の照合から実際に消すまでの間に置き直され得る → 検出時の控え（デバイス番号と inode 番号）を消去処理まで渡し、
+   開いたフォルダを基準に、消す直前に比べ直す。テストを追加
+   - 残る範囲: GUI は確認を別プロセス（画面）で取るため、控えは `clean` の再スキャン時点のもの
+
+再確認: Python 47 件成功（3.13 と 3.9）。Swift 側は変更なし。
