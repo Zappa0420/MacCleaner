@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Callable, TextIO
 
 from . import __version__
@@ -45,6 +46,11 @@ def _build_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-spotlight", action="store_true",
                        help="Spotlight によるアプリの追加確認を行わない")
         p.add_argument("--all", action="store_true", help="検出した項目をすべて表示する")
+        p.add_argument("--exclude", action="append", default=[], metavar="場所",
+                       help="検出から外すフォルダやディスク（複数指定可）")
+        p.add_argument("--mac-files-in", action="append", default=[], metavar="場所",
+                       help="Mac 特有のファイル（.DS_Store と ._ で始まるファイル）を探すフォルダやディスク"
+                            "（複数指定可。指定しなければ探さない）")
 
     p_scan = sub.add_parser("scan", help="検出だけを行う（何も変更しない）")
     add_common(p_scan)
@@ -71,6 +77,18 @@ def _apply_args(settings: Settings, args: argparse.Namespace) -> None:
         setattr(settings, name, value)
     if args.no_spotlight:
         settings.use_spotlight = False
+    settings.excludes = [_absolute(value, "--exclude") for value in args.exclude]
+    settings.mac_targets = [_absolute(value, "--mac-files-in") for value in args.mac_files_in]
+    for target in settings.mac_targets:
+        if not target.is_dir():
+            raise SystemExit(f"--mac-files-in: フォルダが見つかりません: {target}")
+
+
+def _absolute(value: str, option: str) -> Path:
+    """オプションで受け取った場所を絶対パスにする（~ は展開する）。空は受け付けない。"""
+    if not value.strip():
+        raise SystemExit(f"{option}: 場所を指定してください")
+    return Path(os.path.abspath(os.path.expanduser(value)))
 
 
 def _print_report(items: list[Item], show_all: bool, out: TextIO) -> None:

@@ -1,4 +1,5 @@
 import Foundation
+import MacCleanerCore
 
 /// 検出と削除の本体である Python CLI（maccleaner）を呼び出す。
 /// 検出条件と安全検査を 1 か所にまとめるため、GUI 側では判定を行わない。
@@ -108,17 +109,18 @@ struct Backend {
         return trimmed.isEmpty ? "maccleaner が異常終了しました（終了コード \(status)）" : trimmed
     }
 
-    static func scan() throws -> [ScanItem] {
-        let result = try run(["scan", "--json"])
+    static func scan(options: ScanOptions) throws -> [ScanItem] {
+        let result = try run(["scan", "--json"] + options.arguments)
         guard result.status == 0 else { throw Failure(message: describe(result.error, status: result.status)) }
         return try JSONDecoder().decode([ScanItem].self, from: result.output)
     }
 
     /// 選んだパスだけをゴミ箱へ移す。permanent が true なら、ゴミ箱へ移さず完全に消去する。
     /// どちらの場合も CLI 側で再スキャンし、検出されたものだけが対象になる。
-    static func clean(paths: [String], permanent: Bool) throws -> CleanResult {
+    /// options はスキャンのときと同じものを渡す（再スキャンで同じ項目が検出されるように）。
+    static func clean(paths: [String], permanent: Bool, options: ScanOptions) throws -> CleanResult {
         let input = try JSONEncoder().encode(paths)
-        var arguments = ["clean", "--yes", "--select-stdin", "--json"]
+        var arguments = ["clean", "--yes", "--select-stdin", "--json"] + options.arguments
         if permanent { arguments.append("--permanent") }
         let result = try run(arguments, input: input)
         // 一部失敗は終了コード 1 で JSON が返る。JSON が読めないときだけ異常として扱う

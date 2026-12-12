@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import refs
-from .config import CATEGORIES, LEFTOVER_DIRS, Settings
+from .config import (CATEGORIES, LEFTOVER_DIRS, ExcludeMatcher, Settings, is_inside_mac_skipped, is_mac_file_content,
+                     is_mac_file_name, is_mac_skipped_name)
 
 _DAY = 86400
 
@@ -73,6 +74,14 @@ def assess(category: str, path: Path, age_days: int) -> tuple[str, str]:
     if category == "leftovers":
         return (RISK_UNKNOWN,
                 "アプリが見つからないデータです。書類や履歴など作り直せない内容を含む場合があります")
+    if category == "macfiles":
+        if path.name == ".DS_Store":
+            return (RISK_SAFE,
+                    "Finder がフォルダの表示設定（アイコンの位置や並び順）を覚えておくファイルです。"
+                    "消すと表示設定が既定に戻ります")
+        return (RISK_CAUTION,
+                "Mac 以外の形式のディスクで、タグ・アイコン・コメントなどの付加情報を保存するファイルです。"
+                "消すと、対になるファイルのそれらの情報が失われます")
     return RISK_UNKNOWN, ""
 
 
@@ -313,6 +322,81 @@ def scan_launchagents(settings: Settings) -> list[Item]:
     return items
 
 
+def _read_head(path: Path) -> bytes:
+    """ファイルの先頭 4 バイト。読めなければ空。"""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4)
+    except OSError:
+        return b""
+
+
+def is_excluded(path: Path, settings: Settings) -> bool:
+    """path が、利用者が除外に指定した場所に触れるか（Settings.is_excluded を参照）。"""
+    return settings.is_excluded(path)
+
+
+def scan_macfiles(settings: Settings) -> list[Item]:
+    """利用者が指定した場所から、Mac が自動で作る付随ファイルを探す。
+
+    対象は .DS_Store と、._ で始まる AppleDouble 形式のファイルだけ。自分の所有物に限り、
+    リンクはたどらず、指定した場所と別のディスクには入らない。
+    """
+    uid = os.getuid()
+    excluded = ExcludeMatcher(settings.excludes)
+    found: dict[Path, Item] = {}
+    for target in settings.mac_targets:
+        target = Path(target)
+        try:
+            root_stat = os.stat(target)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(root_stat.st_mode):
+            continue
+        # 指定された場所そのものが、中へ入らないと決めたフォルダ（.git やアプリの中など）なら探さない
+        if is_inside_mac_skipped(target):
+            continue
+        for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+            directory = Path(dirpath)
+            keep = []
+            for name in dirnames:
+                child = directory / name
+                if is_mac_skipped_name(name):
+                    continue
+                try:
+                    child_stat = os.lstat(child)
+                except OSError:
+                    continue
+                # 別のディスク（マウントされた場所）には入らない。消せない印の付いたフォルダも見ない
+                if child_stat.st_dev != root_stat.st_dev or is_undeletable(child_stat):
+                    continue
+                # 除外した場所そのものと配下には入らない。除外した場所を中に含むだけのフォルダには入る
+                if excluded.matches(child, containers=False):
+                    continue
+                keep.append(name)
+            dirnames[:] = keep
+            for name in filenames:
+                if not is_mac_file_name(name):
+                    continue
+                path = directory / name
+                if path in found:
+                    continue
+                try:
+                    st = os.lstat(path)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                    continue
+                if name == ".DS_Store":
+                    reason = "Finder の表示設定"
+                elif is_mac_file_content(name, _read_head(path)):
+                    reason = "付加情報の控え（AppleDouble）"
+                else:
+                    continue  # 名前が ._ で始まるだけの別のファイル
+                found[path] = _make_item(settings, "macfiles", path, _disk_size(st), st.st_mtime, reason)
+    return sorted(found.values(), key=lambda i: str(i.path))
+
+
 _SCANNERS: dict[str, Callable[[Settings], list[Item]]] = {
     "logs": scan_logs,
     "temp": scan_temp,
@@ -320,6 +404,7 @@ _SCANNERS: dict[str, Callable[[Settings], list[Item]]] = {
     "orphans": scan_orphans,
     "launchagents": scan_launchagents,
     "leftovers": scan_leftovers,
+    "macfiles": scan_macfiles,
 }
 
 
@@ -329,8 +414,10 @@ def scan(settings: Settings, categories: tuple[str, ...] = CATEGORIES) -> list[I
         items.extend(_SCANNERS[category](settings))
     # 項目そのものか、それを入れているフォルダに消せない印があれば外す
     # （フォルダに「変更できない」印があると、中の項目は取り除けない）
+    excluded = ExcludeMatcher(settings.excludes)
     return [item for item in items
-            if not _has_undeletable_flag(item.path) and not _has_undeletable_flag(item.path.parent)]
+            if not _has_undeletable_flag(item.path) and not _has_undeletable_flag(item.path.parent)
+            and not excluded.matches(item.path)]
 
 
 def _has_undeletable_flag(path: Path) -> bool:

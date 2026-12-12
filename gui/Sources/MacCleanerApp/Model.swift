@@ -33,6 +33,7 @@ struct Category: Identifiable, Hashable {
         Category(id: "orphans", label: "参照されない設定", symbol: "gearshape"),
         Category(id: "launchagents", label: "機能しない自動起動", symbol: "bolt.slash"),
         Category(id: "leftovers", label: "アプリの残りデータ", symbol: "shippingbox"),
+        Category(id: "macfiles", label: "Mac 特有のファイル", symbol: "laptopcomputer"),
     ]
 }
 
@@ -94,6 +95,58 @@ final class Model: ObservableObject {
     /// 確認ダイアログ（ゴミ箱へ移動／今すぐ消去）を表示中か
     @Published var confirmingTrash = false
     @Published var confirmingDelete = false
+    /// 一度でもスキャンを実行したか。起動直後は自動でスキャンせず、利用者の操作を待つ
+    @Published private(set) var scanned = false
+    /// 設定画面（除外する場所、Mac 特有のファイルを探す場所）を表示中か
+    @Published var showingSettings = false
+    /// 利用者が指定したスキャンの条件。変えるたびに保存し、次のスキャンから使う
+    @Published var options = Model.loadOptions() {
+        didSet {
+            guard options != oldValue else { return }
+            UserDefaults.standard.set(options.excludes, forKey: Self.excludesKey)
+            UserDefaults.standard.set(options.macTargets, forKey: Self.macTargetsKey)
+        }
+    }
+    /// 直前のスキャンで使った条件。設定を変えた後、再スキャンが必要かどうかの表示に使う
+    @Published private(set) var scannedOptions: ScanOptions?
+
+    private static let excludesKey = "excludes"
+    private static let macTargetsKey = "macTargets"
+
+    private static func loadOptions() -> ScanOptions {
+        let defaults = UserDefaults.standard
+        return ScanOptions(excludes: defaults.stringArray(forKey: excludesKey) ?? [],
+                           macTargets: defaults.stringArray(forKey: macTargetsKey) ?? [])
+    }
+
+    /// 設定を変えたのに、まだスキャンし直していないか
+    var optionsChangedSinceScan: Bool {
+        if let scannedOptions { return scannedOptions != options }
+        return false
+    }
+
+    /// フォルダやディスクを選ぶ画面を出し、選ばれた場所を返す。
+    func chooseFolders(message: String) -> [String] {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.showsHiddenFiles = true
+        panel.message = message
+        panel.prompt = "追加"
+        return panel.runModal() == .OK ? panel.urls.map(\.path) : []
+    }
+
+    func addExcludes() {
+        options.excludes = ScanOptions.adding(
+            chooseFolders(message: "検出から外すフォルダやディスクを選んでください"), to: options.excludes)
+    }
+
+    func addMacTargets() {
+        options.macTargets = ScanOptions.adding(
+            chooseFolders(message: "Mac 特有のファイルを探すフォルダやディスクを選んでください"),
+            to: options.macTargets)
+    }
 
     func stats(_ categoryID: String) -> (count: Int, size: Int) {
         let group = categoryID.isEmpty ? rows : rows.filter { $0.category == categoryID }
@@ -164,14 +217,33 @@ final class Model: ObservableObject {
         if on { checked.formUnion(ids) } else { checked.subtract(ids) }
     }
 
+    private static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// 表示中の一覧を作ったときに CLI へ渡した条件
+    private var usedOptions = ScanOptions()
+
     func scan() {
         guard busy == nil else { return }
         busy = "スキャン中…"
+        // 取り外したディスクなど、今は見つからない場所は渡さない（CLI はエラーにするため）。
+        // 設定には残し、つなぎ直せばまた使えるようにする
+        let (used, missing) = options.droppingMissingTargets(exists: Self.isFolder)
+        let requested = options
         Task {
             do {
                 let loaded = try await Task.detached(priority: .userInitiated) {
-                    try Backend.scan().map { Row($0) }
+                    try Backend.scan(options: used).map { Row($0) }
                 }.value
+                scanned = true
+                scannedOptions = requested
+                usedOptions = used
+                if !missing.isEmpty {
+                    alert = "次の場所が見つからないため、Mac 特有のファイルは探しませんでした:\n"
+                        + missing.map { ScanOptions.display($0) }.joined(separator: "\n")
+                }
                 rows = loaded
                 // 初期状態でチェックを付けるのは「問題なし」の項目だけ
                 checked = Set(loaded.filter { $0.risk == .safe }.map(\.id))
@@ -188,12 +260,16 @@ final class Model: ObservableObject {
     func removeChecked(permanent: Bool) {
         guard busy == nil, !checked.isEmpty else { return }
         let paths = Array(checked)
+        // 一覧を作ったときと同じ条件で処理する（設定を後から変えていても、表示中の一覧に合わせる）
+        // スキャンの後で取り外されたディスクは、ここでも除く。その場所の項目は CLI の再スキャンで
+        // 検出されず「処理できなかった」として報告され、ほかの場所の項目は処理される
+        let (used, missing) = usedOptions.droppingMissingTargets(exists: Self.isFolder)
         busy = permanent ? "消去中…" : "ゴミ箱へ移動中…"
         Task {
             var message: String
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
-                    try Backend.clean(paths: paths, permanent: permanent)
+                    try Backend.clean(paths: paths, permanent: permanent, options: used)
                 }.value
                 let size = ByteCountFormatter.string(fromByteCount: Int64(result.size), countStyle: .file)
                 message = permanent
@@ -202,6 +278,10 @@ final class Model: ObservableObject {
                 if result.failed > 0 {
                     message += "\n\(result.failed) 件は処理できませんでした。"
                     if let first = result.errors.first { message += "\n例: \(first.message)" }
+                }
+                if !missing.isEmpty {
+                    message += "\n次の場所が見つからないため、そこにある項目は処理していません:\n"
+                        + missing.map { ScanOptions.display($0) }.joined(separator: "\n")
                 }
                 if let log = result.log { message += "\n\n実行ログ: \(log)" }
             } catch {
