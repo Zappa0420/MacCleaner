@@ -370,7 +370,8 @@ def scan_macfiles(settings: Settings) -> list[Item]:
                 # 別のディスク（マウントされた場所）には入らない。消せない印の付いたフォルダも見ない
                 if child_stat.st_dev != root_stat.st_dev or is_undeletable(child_stat):
                     continue
-                if excluded.matches(child):
+                # 除外した場所そのものと配下には入らない。除外した場所を中に含むだけのフォルダには入る
+                if excluded.matches(child, containers=False):
                     continue
                 keep.append(name)
             dirnames[:] = keep

@@ -451,6 +451,18 @@ class MacFilesTests(Base):
             move_to_trash(parent, self.settings, use_system_trash=False)
         self.assertTrue((parent / "keep/data").exists())
 
+    def test_excluding_a_subfolder_keeps_its_siblings_searchable(self) -> None:
+        # 深い場所を除外しても、途中のフォルダの除外していない部分は探す
+        make_file(self.disk / "photos/Albums/Keep/.DS_Store", 1)
+        make_file(self.disk / "photos/Albums/Other/.DS_Store", 1)
+        for spelling in ("photos/Albums/Keep", "photos/albums/KEEP"):
+            exclude = self.disk / spelling
+            if not exclude.exists():
+                continue  # 大文字と小文字を区別するディスクでは、別の綴りの場所は存在しない
+            self.settings.excludes = [exclude]
+            self.assertEqual(self.found(), {"photos/.DS_Store", "photos/._a.jpg",
+                                            "photos/Albums/Other/.DS_Store"}, spelling)
+
     def test_exclude_written_in_different_case_still_protects(self) -> None:
         # 大文字と小文字を区別しないディスクでは、同じ場所を別の綴りで指定できる。
         # 綴りが違っても同じ場所として扱い、それを含む親フォルダを守る

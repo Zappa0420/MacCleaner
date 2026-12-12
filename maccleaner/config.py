@@ -120,18 +120,25 @@ class ExcludeMatcher:
             self._memo[folder] = _identity(folder, follow=True)
         return self._memo[folder]
 
-    def matches(self, path: Path) -> bool:
+    def matches(self, path: Path, containers: bool = True) -> bool:
+        """path が除外した場所そのものか、その配下なら True。
+
+        containers が True なら、除外した場所を中に含むフォルダも True にする。削除の候補を決める
+        ときはこちらを使う（そのフォルダを消すと、除外した場所も消えるため）。
+        フォルダの中を探し進めるかどうかを決めるときは False にする（除外した場所を含むフォルダでも、
+        除外していない部分は探す必要があるため）。
+        """
         if not self._bases:
             return False
         # 1. 文字列で比べる（存在しない場所の指定にも効く）
         for form in {path, Path(os.path.realpath(path.parent)) / path.name}:
             for base in self._bases:
-                if form == base or base in form.parents or form in base.parents:
+                if form == base or base in form.parents or (containers and form in base.parents):
                     return True
         # 2. 実体で比べる。path 自身はリンクをたどらず、上位のフォルダはたどって調べる
         own = _identity(path, follow=False)
-        if own is not None and (own in self._ids or own in self._ancestor_ids):
-            return True  # 除外した場所そのものか、除外した場所を中に含むフォルダ
+        if own is not None and (own in self._ids or (containers and own in self._ancestor_ids)):
+            return True
         return any(self._folder_id(parent) in self._ids for parent in path.parents)
 
 
