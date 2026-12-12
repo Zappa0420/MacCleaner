@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import refs
-from .config import (CATEGORIES, LEFTOVER_DIRS, Settings, is_inside_mac_skipped, is_mac_file_content,
+from .config import (CATEGORIES, LEFTOVER_DIRS, ExcludeMatcher, Settings, is_inside_mac_skipped, is_mac_file_content,
                      is_mac_file_name, is_mac_skipped_name)
 
 _DAY = 86400
@@ -343,6 +343,7 @@ def scan_macfiles(settings: Settings) -> list[Item]:
     リンクはたどらず、指定した場所と別のディスクには入らない。
     """
     uid = os.getuid()
+    excluded = ExcludeMatcher(settings.excludes)
     found: dict[Path, Item] = {}
     for target in settings.mac_targets:
         target = Path(target)
@@ -369,7 +370,7 @@ def scan_macfiles(settings: Settings) -> list[Item]:
                 # 別のディスク（マウントされた場所）には入らない。消せない印の付いたフォルダも見ない
                 if child_stat.st_dev != root_stat.st_dev or is_undeletable(child_stat):
                     continue
-                if is_excluded(child, settings):
+                if excluded.matches(child):
                     continue
                 keep.append(name)
             dirnames[:] = keep
@@ -412,9 +413,10 @@ def scan(settings: Settings, categories: tuple[str, ...] = CATEGORIES) -> list[I
         items.extend(_SCANNERS[category](settings))
     # 項目そのものか、それを入れているフォルダに消せない印があれば外す
     # （フォルダに「変更できない」印があると、中の項目は取り除けない）
+    excluded = ExcludeMatcher(settings.excludes)
     return [item for item in items
             if not _has_undeletable_flag(item.path) and not _has_undeletable_flag(item.path.parent)
-            and not is_excluded(item.path, settings)]
+            and not excluded.matches(item.path)]
 
 
 def _has_undeletable_flag(path: Path) -> bool:

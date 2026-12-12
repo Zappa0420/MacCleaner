@@ -121,7 +121,9 @@ def _check(path: Path, settings: Settings) -> None:
     if settings.is_excluded(path):
         raise TrashError(f"除外に指定された場所のため処理しません: {path}")
     if not _under_fixed_root(path, settings):
-        _require_mac_file(path, mode, _head(path) if stat.S_ISREG(mode) else b"")
+        # 先頭を読むのは ._ で始まるファイルだけ（.DS_Store は名前で認めるので、読めなくてもよい）
+        needs_head = stat.S_ISREG(mode) and path.name != ".DS_Store"
+        _require_mac_file(path, mode, _head(path) if needs_head else b"")
 
 
 def move_many(paths: list[Path], settings: Settings,
@@ -258,7 +260,7 @@ def _delete(path: Path, settings: Settings, anchors: dict[Path, Path],
         if not _under_fixed_root(path, settings):
             # 開いたフォルダを基準に中身を確かめ直す（検査の後で別のファイルに置き換えられていないか）
             head = b""
-            if stat.S_ISREG(info.st_mode):
+            if stat.S_ISREG(info.st_mode) and name != ".DS_Store":
                 file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
                 try:
                     head = os.read(file_fd, 4)

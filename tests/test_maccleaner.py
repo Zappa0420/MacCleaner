@@ -451,6 +451,29 @@ class MacFilesTests(Base):
             move_to_trash(parent, self.settings, use_system_trash=False)
         self.assertTrue((parent / "keep/data").exists())
 
+    def test_exclude_written_in_different_case_still_protects(self) -> None:
+        # 大文字と小文字を区別しないディスクでは、同じ場所を別の綴りで指定できる。
+        # 綴りが違っても同じ場所として扱い、それを含む親フォルダを守る
+        make_file(self.lib / "Caches/com.example.App/keep/data", 60)
+        age_tree(self.lib / "Caches/com.example.App", 60)
+        other_spelling = self.lib / "Caches/com.example.app/KEEP"
+        if not other_spelling.exists():
+            self.skipTest("大文字と小文字を区別するディスク")
+        self.settings.excludes = [other_spelling]
+        parent = self.lib / "Caches/com.example.App"
+        self.assertEqual(scanners.scan(self.settings, ("caches",)), [])
+        results = delete_many([parent, parent / "keep"], self.settings)
+        self.assertTrue(all("除外に指定された場所" in r[2] for r in results))
+        with self.assertRaises(TrashError):
+            move_to_trash(parent, self.settings, use_system_trash=False)
+        self.assertTrue((parent / "keep/data").exists())
+
+    def test_unreadable_ds_store_can_still_be_removed(self) -> None:
+        # 読み取り権限のない .DS_Store も、名前で認めるので消去できる
+        os.chmod(self.store, 0o000)
+        results = delete_many([self.store], self.settings)
+        self.assertEqual(results[0][1], "deleted")
+
     def test_lookalike_file_cannot_be_removed(self) -> None:
         # ._ で始まるだけの普通のファイルは、検出されないだけでなく、直接渡されても削除しない
         notes = make_file(self.disk / "photos/._notes", 1, b"just a text file")

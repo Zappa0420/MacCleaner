@@ -81,6 +81,60 @@ def _user_temp_dir() -> Path | None:
     return Path(value) if value else None
 
 
+def _identity(path: Path, follow: bool) -> tuple[int, int] | None:
+    """path の実体を見分ける値（デバイス番号と inode 番号）。存在しなければ None。"""
+    try:
+        info = os.stat(path) if follow else os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    return info.st_dev, info.st_ino
+
+
+class ExcludeMatcher:
+    """あるパスが、除外に指定された場所に触れるかを調べる。
+
+    パスの文字列に加えて、実体（デバイス番号と inode 番号）でも比べる。大文字と小文字を区別しない
+    ディスクでは、同じ場所を別の綴りで書けて、文字列の比較だけではすり抜けるため。
+    何件もまとめて調べるときは 1 つ作って使い回す（フォルダの実体を覚えておき、調べ直さない）。
+    """
+
+    def __init__(self, excludes: list[Path]) -> None:
+        self._bases: set[Path] = set()
+        self._ids: set[tuple[int, int]] = set()           # 除外した場所の実体
+        self._ancestor_ids: set[tuple[int, int]] = set()  # 除外した場所の上位フォルダの実体
+        self._memo: dict[Path, tuple[int, int] | None] = {}
+        for exclude in excludes:
+            exclude = Path(exclude)
+            self._bases.update({exclude, Path(os.path.realpath(exclude))})
+            identity = _identity(exclude, follow=True)
+            if identity is None:
+                continue
+            self._ids.add(identity)
+            for parent in Path(os.path.realpath(exclude)).parents:
+                parent_id = self._folder_id(parent)
+                if parent_id is not None:
+                    self._ancestor_ids.add(parent_id)
+
+    def _folder_id(self, folder: Path) -> tuple[int, int] | None:
+        if folder not in self._memo:
+            self._memo[folder] = _identity(folder, follow=True)
+        return self._memo[folder]
+
+    def matches(self, path: Path) -> bool:
+        if not self._bases:
+            return False
+        # 1. 文字列で比べる（存在しない場所の指定にも効く）
+        for form in {path, Path(os.path.realpath(path.parent)) / path.name}:
+            for base in self._bases:
+                if form == base or base in form.parents or form in base.parents:
+                    return True
+        # 2. 実体で比べる。path 自身はリンクをたどらず、上位のフォルダはたどって調べる
+        own = _identity(path, follow=False)
+        if own is not None and (own in self._ids or own in self._ancestor_ids):
+            return True  # 除外した場所そのものか、除外した場所を中に含むフォルダ
+        return any(self._folder_id(parent) in self._ids for parent in path.parents)
+
+
 @dataclass
 class Settings:
     home: Path = field(default_factory=Path.home)
@@ -139,16 +193,7 @@ class Settings:
         （そのフォルダを消すと、除外した場所も一緒に消えるため）。
         書かれたとおりのパスと、リンクを解決したパスの両方で比べる。
         """
-        if not self.excludes:
-            return False
-        path = Path(path)
-        forms = {path, Path(os.path.realpath(path.parent)) / path.name}
-        for exclude in self.excludes:
-            for base in {Path(exclude), Path(os.path.realpath(exclude))}:
-                for form in forms:
-                    if form == base or base in form.parents or form in base.parents:
-                        return True
-        return False
+        return ExcludeMatcher(self.excludes).matches(Path(path))
 
     def allowed_roots(self) -> list[Path]:
         """削除対象として認める場所。これらの配下にないパスは決して移動しない。"""
