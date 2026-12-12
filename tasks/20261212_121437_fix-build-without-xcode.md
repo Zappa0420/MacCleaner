@@ -3,7 +3,7 @@ date: 2026-12-12
 title: Command Line Tools だけの Mac でも GUI をビルドできるようにする
 branch: fix-build-without-xcode
 status: IMPLEMENTING
-review_cycles: 0
+review_cycles: 1
 max_review_cycles: 3
 related_files:
   - gui/Sources/MacCleanerApp/ContentView.swift
@@ -11,16 +11,18 @@ related_files:
   - gui/setup.sh
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/7
-head_sha: 0cf0555
-review_artifact: tasks/reviews/20261212_121437_fix-build-without-xcode_cycle0_codex.md
+head_sha: 77ffc11
+review_artifact: tasks/reviews/20261212_121437_fix-build-without-xcode_cycle1_codex.md
+open_blockers: 0
+open_should_fix: 1
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 0/3）
+- 状態: IMPLEMENTING（レビューサイクル 1/3）
 - ブランチ: fix-build-without-xcode
-- PR: https://github.com/Zappa0420/MacCleaner/pull/7 / head: 0cf0555
-- 未解決の指摘: blocker 0 / should-fix 0（詳細: tasks/reviews/20261212_121437_fix-build-without-xcode_cycle0_codex.md）
+- PR: https://github.com/Zappa0420/MacCleaner/pull/7 / head: 77ffc11
+- 未解決の指摘: blocker 0 / should-fix 1（詳細: tasks/reviews/20261212_121437_fix-build-without-xcode_cycle1_codex.md）
 - 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
@@ -71,3 +73,13 @@ Command Line Tools のプラグインは 2 つ（Observation、Swift）だけで
   足りなければ入れ方を案内する。開発ツールがなければインストール画面を開く。それ以外は何も変更しない
 - 検証: Xcode と Command Line Tools の両方を指定して実行し、すべて OK になることを確認。
   開発ツールがない状態での動作（インストール画面を開く分岐）は未確認
+
+## レビューの対応（追加分、should-fix 1 件）
+
+成果物: `tasks/reviews/20261212_121437_fix-build-without-xcode_cycle1_codex.md`
+
+- 指摘: 開発ツールの選択先が無効な Mac（Xcode を移動・削除した後）では、Command Line Tools が入っていても
+  未インストールと判定し、案内どおりにしても直らない
+- 対応: 選択先が無効でも Command Line Tools があれば、選択先を切り替えるコマンドを案内する（自動では実行しない）。
+  どちらもないときだけインストール画面を開く
+- 検証: `xcode-select` の代役を使い、3 つの分岐（正常、選択先が無効、未インストール）の表示と呼び出しを確認
