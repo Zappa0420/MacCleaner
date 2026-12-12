@@ -123,7 +123,8 @@ struct ContentView: View {
                         Image(systemName: "info.circle")
                         Text("スキャンする場所や除外の設定を変更しました。再スキャンすると一覧に反映されます。")
                         Spacer()
-                        Button("再スキャン") { model.scan() }.disabled(model.busy != nil)
+                        // 選択画面を通す（外付け・ネットワークの注意を見てから始められるように）
+                        Button("再スキャン…") { model.openSettings() }.disabled(model.busy != nil)
                     }
                     .font(.callout)
                     .padding(.horizontal, 12)

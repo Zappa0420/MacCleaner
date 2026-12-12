@@ -160,7 +160,11 @@ final class Model: ObservableObject {
 
     /// チェックした項目のうち、外付けかネットワークのディスクにある件数（確認ダイアログで知らせる）
     var checkedOffDiskCount: Int {
-        ScanOptions.count(checked, under: usedOptions.enabledTargets.filter { kind(of: $0).needsWarning })
+        // 種類は、一覧を作ったスキャンのときに調べたものを使う（その後に場所の登録を外していても、
+        // 表示中の一覧に合わせる）。分からない場所は、注意を出す側として扱う
+        ScanOptions.count(checked, under: usedOptions.enabledTargets.filter {
+            (usedKinds[$0] ?? .external).needsWarning
+        })
     }
 
     /// 場所を今回のスキャンに含めるかどうかを切り替える。候補のディスクは、含めるときに登録する
@@ -305,10 +309,15 @@ final class Model: ObservableObject {
 
     /// 表示中の一覧を作ったときに CLI へ渡した条件
     private var usedOptions = ScanOptions()
+    /// 表示中の一覧を作ったスキャンで探した場所の、ディスクの種類
+    private var usedKinds: [String: VolumeKind] = [:]
 
-    func scan() {
+    /// スキャンする。selection を渡すと、今の選択ではなくその選択で行う
+    /// （削除後の表示し直しで、一覧を作ったときの選択を使うため）。
+    func scan(selection: ScanOptions? = nil) {
         guard busy == nil else { return }
-        guard options.hasAnythingToScan else {
+        let requested = selection ?? options
+        guard requested.hasAnythingToScan else {
             alert = "スキャンする場所が選ばれていません。"
             return
         }
@@ -316,8 +325,8 @@ final class Model: ObservableObject {
         busy = "スキャン中…"
         // 取り外したディスクなど、今は見つからない場所は渡さない（CLI はエラーにするため）。
         // 設定には残し、つなぎ直せばまた使えるようにする
-        let (used, missing) = options.droppingMissingTargets(exists: Self.isFolder)
-        let requested = options
+        let (used, missing) = requested.droppingMissingTargets(exists: Self.isFolder)
+        let kinds = Dictionary(uniqueKeysWithValues: used.enabledTargets.map { ($0, Self.volumeKind(of: $0)) })
         Task {
             do {
                 let loaded = try await Task.detached(priority: .userInitiated) {
@@ -326,6 +335,7 @@ final class Model: ObservableObject {
                 scanned = true
                 scannedOptions = requested
                 usedOptions = used
+                usedKinds = kinds
                 if !missing.isEmpty {
                     alert = "次の場所が見つからないため、Mac 特有のファイルは探しませんでした:\n"
                         + missing.map { ScanOptions.display($0) }.joined(separator: "\n")
@@ -375,7 +385,9 @@ final class Model: ObservableObject {
             }
             busy = nil
             alert = message
-            scan()  // 移動後の状態を表示し直す
+            // 移動後の状態を表示し直す。一覧を作ったときの選択で行う（その後に選択を変えていても、
+            // 利用者が選択画面で確かめていない場所を勝手に探さない）
+            scan(selection: scannedOptions)
         }
     }
 }
