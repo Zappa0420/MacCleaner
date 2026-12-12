@@ -2,14 +2,14 @@
 date: 2026-12-12
 title: システムが守っていて消せない項目を検出から外す
 branch: fix-skip-protected-items
-status: IMPLEMENTING
+status: CODE_REVIEWING
 review_cycles: 1
 max_review_cycles: 3
 related_files:
   - maccleaner/scanners.py
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/9
-head_sha: ee2534f
+head_sha: 365170f
 review_artifact: tasks/reviews/20261212_124219_skip-protected-items_cycle0_codex.md
 open_blockers: 0
 open_should_fix: 2
@@ -17,11 +17,11 @@ open_should_fix: 2
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 1/3）
+- 状態: CODE_REVIEWING（レビューサイクル 1/3）
 - ブランチ: fix-skip-protected-items
-- PR: https://github.com/Zappa0420/MacCleaner/pull/9 / head: ee2534f
+- PR: https://github.com/Zappa0420/MacCleaner/pull/9 / head: 365170f
 - 未解決の指摘: blocker 0 / should-fix 2（詳細: tasks/reviews/20261212_124219_skip-protected-items_cycle0_codex.md）
-- 次のアクション: 実装と検証を進め、PRを作成する
+- 次のアクション: レビュー結果を確認する
 <!-- HANDOFF:END -->
 
 # 消せない項目の除外
