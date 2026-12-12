@@ -30,6 +30,37 @@ struct Backend {
         let size: Int
         let errors: [CleanError]
         let log: String?
+        /// 再スキャンで読めなかった場所。古い CLI は返さないので省略可能
+        let unreadable: [Unreadable]?
+        let unreadableTotal: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case moved, failed, size, errors, log, unreadable
+            case unreadableTotal = "unreadable_total"
+        }
+    }
+
+    /// `scan --json --report` の結果
+    struct ScanReport: Decodable {
+        let items: [ScanItem]
+        /// 読めなかった場所（CLI が先頭の一部だけを返すことがある）
+        let unreadable: [Unreadable]
+        /// 読めなかった場所の総数
+        let unreadableTotal: Int
+        let log: String?
+
+        enum CodingKeys: String, CodingKey {
+            case items, unreadable, log
+            case unreadableTotal = "unreadable_total"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            items = try container.decode([ScanItem].self, forKey: .items)
+            unreadable = try container.decodeIfPresent([Unreadable].self, forKey: .unreadable) ?? []
+            unreadableTotal = try container.decodeIfPresent(Int.self, forKey: .unreadableTotal) ?? unreadable.count
+            log = try container.decodeIfPresent(String.self, forKey: .log)
+        }
     }
 
     struct Failure: LocalizedError {
@@ -109,10 +140,18 @@ struct Backend {
         return trimmed.isEmpty ? "maccleaner が異常終了しました（終了コード \(status)）" : trimmed
     }
 
-    static func scan(options: ScanOptions) throws -> [ScanItem] {
-        let result = try run(["scan", "--json"] + options.arguments)
+    /// --report を付け、検出した項目に加えて読めなかった場所と実行ログの場所を受け取る
+    static func scan(options: ScanOptions) throws -> ScanReport {
+        let result = try run(["scan", "--json", "--report"] + options.arguments)
         guard result.status == 0 else { throw Failure(message: describe(result.error, status: result.status)) }
-        return try JSONDecoder().decode([ScanItem].self, from: result.output)
+        return try JSONDecoder().decode(ScanReport.self, from: result.output)
+    }
+
+    /// 動作ログの一覧（新しい順）と保存先のフォルダ
+    static func logs() throws -> RunLogList {
+        let result = try run(["logs", "--json"])
+        guard result.status == 0 else { throw Failure(message: describe(result.error, status: result.status)) }
+        return try JSONDecoder().decode(RunLogList.self, from: result.output)
     }
 
     /// 選んだパスだけをゴミ箱へ移す。permanent が true なら、ゴミ箱へ移さず完全に消去する。

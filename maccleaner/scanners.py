@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
@@ -31,6 +32,63 @@ _PROTECTED_NAMES = {
 }
 # 逆ドメイン形式（com.example.app のように 3 要素以上）の名前だけをバンドル ID として扱う
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+){2,}$")
+
+# 読めなかった場所として保持する最大件数。外付けディスクなどで大量に出ても、出力とログが膨らまないようにする
+MAX_NOTICES = 200
+
+
+class Notices:
+    """スキャン中に中身の一覧を取得できなかったフォルダ（読めなかった場所）を集める。
+
+    これまでは黙って飛ばしていたため、アクセス許可のない外付けディスクなどを指定すると
+    理由が分からないまま 0 件になっていた。存在しない場所は異常ではないので数えない。
+    同じ場所は 1 回だけ数え、保持するのは MAX_NOTICES 件まで（total は上限を超えても数える）。
+    """
+
+    def __init__(self, limit: int = MAX_NOTICES) -> None:
+        self.limit = limit
+        self.items: list[dict] = []
+        self.total = 0
+        self._seen: set[str] = set()
+
+    def add(self, path, error: OSError) -> None:
+        if isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            return
+        key = str(path)
+        if key in self._seen:
+            return
+        self._seen.add(key)
+        self.total += 1
+        if len(self.items) < self.limit:
+            self.items.append({"path": key, "message": _error_message(error)})
+
+    @property
+    def overflow(self) -> int:
+        """上限を超えて保持しなかった件数。"""
+        return self.total - len(self.items)
+
+
+def _error_message(error: OSError) -> str:
+    """読めなかった理由を利用者向けの日本語にする。"""
+    code = getattr(error, "errno", None)
+    if isinstance(error, PermissionError) or code in (errno.EPERM, errno.EACCES):
+        return "アクセスが許可されていません"
+    if code:
+        return os.strerror(code)
+    return str(error)
+
+
+def _note(notices: Notices | None, path, error: OSError) -> None:
+    """notices が指定されていれば記録する（os.walk の onerror からも使う）。"""
+    if notices is not None:
+        notices.add(path, error)
+
+
+def _walk_onerror(notices: Notices | None) -> Callable[[OSError], None]:
+    """os.walk がフォルダの一覧を取得できなかったときに呼ぶ関数。失敗したフォルダは error.filename にある。"""
+    def onerror(error: OSError) -> None:
+        _note(notices, error.filename if error.filename is not None else "", error)
+    return onerror
 
 
 @dataclass
@@ -113,12 +171,13 @@ def is_undeletable(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_flags", 0) & _UNDELETABLE_FLAGS)
 
 
-def tree_stats(path: Path) -> tuple[int, float] | None:
+def tree_stats(path: Path, notices: Notices | None = None) -> tuple[int, float] | None:
     """path 配下の合計サイズと最新の更新時刻を返す。
 
     シンボリックリンクはたどらない。読めない項目や、ソケット・FIFO など
     通常ファイル以外が含まれる場合は「使用中かもしれない」ので None を返し、
     呼び出し側で対象外にする。消せない印が付いた項目を含む場合も同じ。
+    フォルダの中身の一覧を取得できなかった場合は、notices にその場所を記録する。
     """
     try:
         st = os.lstat(path)
@@ -135,10 +194,11 @@ def tree_stats(path: Path) -> tuple[int, float] | None:
     try:
         with os.scandir(path) as it:
             children = [Path(entry.path) for entry in it]
-    except OSError:
+    except OSError as exc:
+        _note(notices, path, exc)
         return None
     for child in children:
-        sub = tree_stats(child)
+        sub = tree_stats(child, notices)
         if sub is None:
             return None
         total += sub[0]
@@ -146,11 +206,12 @@ def tree_stats(path: Path) -> tuple[int, float] | None:
     return total, newest
 
 
-def _children(directory: Path) -> list[Path]:
+def _children(directory: Path, notices: Notices | None = None) -> list[Path]:
     try:
         with os.scandir(directory) as it:
             return sorted(Path(entry.path) for entry in it)
-    except OSError:
+    except OSError as exc:
+        _note(notices, directory, exc)
         return []
 
 
@@ -158,12 +219,12 @@ def _age_days(settings: Settings, mtime: float) -> int:
     return int((settings.now - mtime) // _DAY)
 
 
-def scan_logs(settings: Settings) -> list[Item]:
+def scan_logs(settings: Settings, notices: Notices | None = None) -> list[Item]:
     """~/Library/Logs 配下で、log_days 日より古い通常ファイル。ディレクトリ自体は残す。"""
     root = settings.library / "Logs"
     cutoff = settings.now - settings.log_days * _DAY
     items: list[Item] = []
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_onerror(notices), followlinks=False):
         dirnames[:] = [d for d in dirnames if not _is_protected(d)]
         if _has_undeletable_flag(Path(dirpath)):
             # 変更できない印の付いたフォルダからは中身を取り除けないので、配下ごと探さない
@@ -185,12 +246,12 @@ def scan_logs(settings: Settings) -> list[Item]:
 
 
 def _scan_top_level(settings: Settings, category: str, root: Path, days: int,
-                    own_only: bool) -> list[Item]:
+                    own_only: bool, notices: Notices | None = None) -> list[Item]:
     """root 直下の項目のうち、配下すべてが days 日より古いものを項目単位で検出する。"""
     cutoff = settings.now - days * _DAY
     uid = os.getuid()
     items: list[Item] = []
-    for path in _children(root):
+    for path in _children(root, notices):
         if _is_protected(path.name) or path.is_symlink():
             continue
         if own_only:
@@ -199,7 +260,7 @@ def _scan_top_level(settings: Settings, category: str, root: Path, days: int,
                     continue
             except OSError:
                 continue
-        stats = tree_stats(path)
+        stats = tree_stats(path, notices)
         if stats is None or stats[1] >= cutoff:
             continue
         items.append(
@@ -209,17 +270,18 @@ def _scan_top_level(settings: Settings, category: str, root: Path, days: int,
     return items
 
 
-def scan_temp(settings: Settings) -> list[Item]:
+def scan_temp(settings: Settings, notices: Notices | None = None) -> list[Item]:
     """利用者ごとの一時ディレクトリ直下で、tmp_days 日より古い自分の所有物。"""
     if settings.tmp_dir is None:
         return []
-    return _scan_top_level(settings, "temp", Path(settings.tmp_dir), settings.tmp_days, True)
+    return _scan_top_level(settings, "temp", Path(settings.tmp_dir), settings.tmp_days, True,
+                           notices)
 
 
-def scan_caches(settings: Settings) -> list[Item]:
+def scan_caches(settings: Settings, notices: Notices | None = None) -> list[Item]:
     """~/Library/Caches 直下で、cache_days 日より古いキャッシュ。"""
     return _scan_top_level(settings, "caches", settings.library / "Caches",
-                           settings.cache_days, False)
+                           settings.cache_days, False, notices)
 
 
 # ByHost の設定名の末尾に付く、この Mac を表す識別子（UUID、または 12 桁の 16 進数）
@@ -227,28 +289,28 @@ _HOST_SUFFIX_RE = re.compile(
     r"\.([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{12})$")
 
 
-def _orphan_candidates(settings: Settings) -> list[tuple[Path, str]]:
+def _orphan_candidates(settings: Settings, notices: Notices | None = None) -> list[tuple[Path, str]]:
     """(パス, バンドル ID) の候補。設定ファイル（ホスト別を含む）と保存されたウインドウ状態。"""
     out: list[tuple[Path, str]] = []
     prefs = settings.library / "Preferences"
-    for path in _children(prefs):
+    for path in _children(prefs, notices):
         if path.suffix == ".plist" and not path.is_symlink() and path.is_file():
             out.append((path, path.stem))
-    for path in _children(prefs / "ByHost"):
+    for path in _children(prefs / "ByHost", notices):
         if path.suffix == ".plist" and not path.is_symlink() and path.is_file():
             # 「<バンドル ID>.<この Mac の識別子>.plist」から識別子を除く
             out.append((path, _HOST_SUFFIX_RE.sub("", path.stem)))
-    for path in _children(settings.library / "Saved Application State"):
+    for path in _children(settings.library / "Saved Application State", notices):
         if path.name.endswith(".savedState") and not path.is_symlink() and path.is_dir():
             out.append((path, path.name[: -len(".savedState")]))
     return out
 
 
-def _leftover_candidates(settings: Settings) -> list[tuple[Path, str]]:
+def _leftover_candidates(settings: Settings, notices: Notices | None = None) -> list[tuple[Path, str]]:
     """(パス, バンドル ID) の候補。アプリごとのデータ置き場の直下にある項目。"""
     out: list[tuple[Path, str]] = []
     for name in LEFTOVER_DIRS:
-        for path in _children(settings.library / name):
+        for path in _children(settings.library / name, notices):
             if path.is_symlink():
                 continue
             bundle_id = path.name
@@ -261,7 +323,8 @@ def _leftover_candidates(settings: Settings) -> list[tuple[Path, str]]:
 
 
 def _scan_unreferenced(settings: Settings, category: str, candidates: list[tuple[Path, str]],
-                       spotlight: Callable[[str], bool] | None) -> list[Item]:
+                       spotlight: Callable[[str], bool] | None,
+                       notices: Notices | None = None) -> list[Item]:
     """候補のうち、インストール済みアプリからも launchd からも参照されないもの。
 
     誤検出を避けるため、次のすべてを満たすものだけを対象にする:
@@ -281,7 +344,7 @@ def _scan_unreferenced(settings: Settings, category: str, candidates: list[tuple
             continue
         if refs.is_referenced(bundle_id, known):
             continue
-        stats = tree_stats(path)
+        stats = tree_stats(path, notices)
         if stats is None or stats[1] >= cutoff:
             continue
         if spotlight(bundle_id):
@@ -294,21 +357,25 @@ def _scan_unreferenced(settings: Settings, category: str, candidates: list[tuple
 
 
 def scan_orphans(settings: Settings,
-                 spotlight: Callable[[str], bool] | None = None) -> list[Item]:
+                 spotlight: Callable[[str], bool] | None = None,
+                 notices: Notices | None = None) -> list[Item]:
     """どのアプリからも参照されない設定ファイル（ホスト別の設定、ウインドウ状態を含む）。"""
-    return _scan_unreferenced(settings, "orphans", _orphan_candidates(settings), spotlight)
+    return _scan_unreferenced(settings, "orphans", _orphan_candidates(settings, notices), spotlight,
+                              notices)
 
 
 def scan_leftovers(settings: Settings,
-                   spotlight: Callable[[str], bool] | None = None) -> list[Item]:
+                   spotlight: Callable[[str], bool] | None = None,
+                   notices: Notices | None = None) -> list[Item]:
     """アンインストール済みとみられるアプリが残したデータ。"""
-    return _scan_unreferenced(settings, "leftovers", _leftover_candidates(settings), spotlight)
+    return _scan_unreferenced(settings, "leftovers", _leftover_candidates(settings, notices), spotlight,
+                              notices)
 
 
-def scan_launchagents(settings: Settings) -> list[Item]:
+def scan_launchagents(settings: Settings, notices: Notices | None = None) -> list[Item]:
     """~/Library/LaunchAgents のうち、起動先のプログラムが存在しない設定。"""
     items: list[Item] = []
-    for path in _children(settings.library / "LaunchAgents"):
+    for path in _children(settings.library / "LaunchAgents", notices):
         if path.suffix != ".plist" or path.is_symlink() or not path.is_file():
             continue
         if _is_protected(path.stem) or not refs.is_broken_agent(path):
@@ -336,11 +403,12 @@ def is_excluded(path: Path, settings: Settings) -> bool:
     return settings.is_excluded(path)
 
 
-def scan_macfiles(settings: Settings) -> list[Item]:
+def scan_macfiles(settings: Settings, notices: Notices | None = None) -> list[Item]:
     """利用者が指定した場所から、Mac が自動で作る付随ファイルを探す。
 
     対象は .DS_Store と、._ で始まる AppleDouble 形式のファイルだけ。自分の所有物に限り、
     リンクはたどらず、指定した場所と別のディスクには入らない。
+    指定した場所そのものや、途中のフォルダの中身を読めなかった場合は notices に記録する。
     """
     uid = os.getuid()
     excluded = ExcludeMatcher(settings.excludes)
@@ -349,14 +417,17 @@ def scan_macfiles(settings: Settings) -> list[Item]:
         target = Path(target)
         try:
             root_stat = os.stat(target)
-        except OSError:
+        except OSError as exc:
+            _note(notices, target, exc)
             continue
         if not stat.S_ISDIR(root_stat.st_mode):
             continue
         # 指定された場所そのものが、中へ入らないと決めたフォルダ（.git やアプリの中など）なら探さない
         if is_inside_mac_skipped(target):
             continue
-        for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+        # 指定した場所そのものの一覧が取れない場合も、途中のフォルダと同じく onerror で記録される
+        for dirpath, dirnames, filenames in os.walk(target, onerror=_walk_onerror(notices),
+                                                    followlinks=False):
             directory = Path(dirpath)
             keep = []
             for name in dirnames:
@@ -397,7 +468,8 @@ def scan_macfiles(settings: Settings) -> list[Item]:
     return sorted(found.values(), key=lambda i: str(i.path))
 
 
-_SCANNERS: dict[str, Callable[[Settings], list[Item]]] = {
+# どのスキャナーも (settings, notices=...) で呼べる
+_SCANNERS: dict[str, Callable[..., list[Item]]] = {
     "logs": scan_logs,
     "temp": scan_temp,
     "caches": scan_caches,
@@ -408,10 +480,12 @@ _SCANNERS: dict[str, Callable[[Settings], list[Item]]] = {
 }
 
 
-def scan(settings: Settings, categories: tuple[str, ...] = CATEGORIES) -> list[Item]:
+def scan(settings: Settings, categories: tuple[str, ...] = CATEGORIES,
+         notices: Notices | None = None) -> list[Item]:
+    """検出する。notices を渡すと、中身を読めなかったフォルダをそこへ集める。"""
     items: list[Item] = []
     for category in categories:
-        items.extend(_SCANNERS[category](settings))
+        items.extend(_SCANNERS[category](settings, notices=notices))
     # 項目そのものか、それを入れているフォルダに消せない印があれば外す
     # （フォルダに「変更できない」印があると、中の項目は取り除けない）
     excluded = ExcludeMatcher(settings.excludes)

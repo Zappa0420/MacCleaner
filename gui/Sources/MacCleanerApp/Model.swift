@@ -116,6 +116,23 @@ final class Model: ObservableObject {
     @Published private(set) var volumeKinds: [String: VolumeKind] = [:]
     /// 直前のスキャンで使った条件。設定を変えた後、再スキャンが必要かどうかの表示に使う
     @Published private(set) var scannedOptions: ScanOptions?
+    /// 直前のスキャンで読めなかった場所（CLI が返した先頭の一部）と、その総数
+    @Published private(set) var unreadable: [Unreadable] = []
+    @Published private(set) var unreadableTotal = 0
+
+    /// 動作ログの画面を表示中か
+    @Published var showingLogs = false
+    /// 動作ログの一覧（新しい順）と保存先のフォルダ
+    @Published private(set) var logFiles: [RunLogFile] = []
+    @Published private(set) var logDir: String?
+    /// 選んでいるログのパス
+    @Published var selectedLog: String?
+    /// 選んでいるログの要約。読み込み中や未選択なら nil
+    @Published private(set) var logDetail: RunLogDetail?
+    /// 一覧か、ログ 1 本を読み込み中か
+    @Published private(set) var logLoading = false
+    /// ログ 1 本の読み込み。別のログが選ばれたら取り消す
+    private var logTask: Task<Void, Never>?
 
     private static let excludesKey = "excludes"
     private static let macTargetsKey = "macTargets"
@@ -331,8 +348,9 @@ final class Model: ObservableObject {
         let kinds = Dictionary(uniqueKeysWithValues: used.enabledTargets.map { ($0, Self.volumeKind(of: $0)) })
         Task {
             do {
-                let loaded = try await Task.detached(priority: .userInitiated) {
-                    try Backend.scan(options: used).map { Row($0) }
+                let (loaded, report) = try await Task.detached(priority: .userInitiated) {
+                    let report = try Backend.scan(options: used)
+                    return (report.items.map { Row($0) }, report)
                 }.value
                 scanned = true
                 // scannedOptions は利用者が選んだ内容と比べて「設定を変更しました」の帯を出すのに使う。
@@ -343,9 +361,18 @@ final class Model: ObservableObject {
                 usedKinds = kinds
                 // 自動の再スキャンでは知らせない。削除結果の alert を上書きしてしまううえ、
                 // 見つからない場所は削除結果のメッセージで既に知らせている
-                if !missing.isEmpty, !isAutoRescan {
-                    alert = "次の場所が見つからないため、Mac 特有のファイルは探しませんでした:\n"
-                        + missing.map { ScanOptions.display($0) }.joined(separator: "\n")
+                unreadable = report.unreadable
+                unreadableTotal = report.unreadableTotal
+                if !isAutoRescan {
+                    // 見つからない場所と読めなかった場所は、両方あれば 1 つの alert に空行で区切って出す
+                    // （alert は同時に 1 つしか出せないため）
+                    var notices: [String] = []
+                    if !missing.isEmpty {
+                        notices.append("次の場所が見つからないため、Mac 特有のファイルは探しませんでした:\n"
+                            + missing.map { ScanOptions.display($0) }.joined(separator: "\n"))
+                    }
+                    if let message = unreadableMessage { notices.append(message) }
+                    if !notices.isEmpty { alert = notices.joined(separator: "\n\n") }
                 }
                 rows = loaded
                 // 初期状態でチェックを付けるのは「問題なし」の項目だけ
@@ -392,6 +419,9 @@ final class Model: ObservableObject {
                     message += "\n次の場所が見つからないため、そこにある項目は処理していません:\n"
                         + missing.map { ScanOptions.display($0) }.joined(separator: "\n")
                 }
+                if let count = result.unreadableTotal, count > 0 {
+                    message += "\n読めなかった場所が \(count) 件ありました。動作ログで確認できます。"
+                }
                 if let log = result.log { message += "\n\n実行ログ: \(log)" }
             } catch {
                 message = error.localizedDescription
@@ -402,6 +432,83 @@ final class Model: ObservableObject {
             // （その後に選択を変えたりディスクをつなぎ直したりしていても、一覧に無かった場所を
             // 勝手に探さない）。今は見つからない場所は scan の中で除く
             scan(selection: usedOptions)
+        }
+    }
+
+    // MARK: - 読めなかった場所
+
+    /// 読めなかった場所の総数（帯の表示に使う）
+    var unreadableCount: Int { max(unreadableTotal, unreadable.count) }
+
+    /// 読めなかった場所の知らせ。なければ nil
+    var unreadableMessage: String? {
+        UnreadableReport.message(unreadable, total: unreadableTotal)
+    }
+
+    /// 帯の「詳細…」。スキャン直後と同じ知らせをもう一度出す
+    func showUnreadableDetails() {
+        if let message = unreadableMessage { alert = message }
+    }
+
+    // MARK: - 動作ログ
+
+    /// 動作ログの一覧を読み、画面を開いて先頭を選ぶ
+    func openLogs() {
+        // 撮影用の待機がこの値を見るので、読み込みを始める前に立てておく
+        logLoading = true
+        Task {
+            do {
+                let list = try await Task.detached(priority: .userInitiated) { try Backend.logs() }.value
+                logFiles = list.files
+                logDir = list.dir
+                logDetail = nil
+                selectedLog = nil
+                showingLogs = true
+                if let first = list.files.first {
+                    selectLog(first.path)  // logLoading は読み終えたときに下ろす
+                } else {
+                    logLoading = false
+                }
+            } catch {
+                logLoading = false
+                alert = "動作ログの一覧を読み込めませんでした: " + error.localizedDescription
+            }
+        }
+    }
+
+    /// ログを選び、その内容を読み込んで要約する。一覧に載っているパスだけを読む
+    /// （画面の外から渡された任意のパスを読まないため）。
+    func selectLog(_ path: String?) {
+        logTask?.cancel()
+        guard let path, let file = logFiles.first(where: { $0.path == path }) else {
+            logTask = nil
+            selectedLog = nil
+            logDetail = nil
+            logLoading = false
+            return
+        }
+        selectedLog = file.path
+        logDetail = nil
+        logLoading = true
+        let url = URL(fileURLWithPath: file.path)
+        logTask = Task {
+            // 数 MB・1 万行を超えるログもあるので、読み込みと解析はメインスレッドの外で行う
+            let detail = await Task.detached(priority: .userInitiated) {
+                RunLogDetail.parse(lines: FileLines(url: url))
+            }.value
+            // 読み込み中に別のログが選ばれていたら、古い結果で上書きしない
+            guard !Task.isCancelled, selectedLog == file.path else { return }
+            logDetail = detail
+            logLoading = false
+        }
+    }
+
+    /// 選んでいるログを Finder で表示する。選んでいなければ保存先のフォルダを開く
+    func revealLog() {
+        if let selectedLog {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: selectedLog)])
+        } else if let logDir, !logDir.isEmpty {
+            NSWorkspace.shared.open(URL(fileURLWithPath: logDir, isDirectory: true))
         }
     }
 }
