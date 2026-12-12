@@ -27,6 +27,7 @@ DMG="$GUI_DIR/build/MacCleaner-$VERSION-$ARCH.dmg"
 # イメージに入れる内容を一時フォルダに並べる（終了時に一時フォルダごと消す）。
 # 新しい DMG も、まず出力先と同じ場所の作業用フォルダに作る
 STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
 WORK=$(mktemp -d "$GUI_DIR/build/dmg-work.XXXXXX")
 trap 'rm -rf "$STAGE" "$WORK"' EXIT
 cp -R "$APP" "$STAGE/"
