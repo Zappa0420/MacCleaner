@@ -40,8 +40,16 @@ struct ContentView: View {
                 .disabled(model.busy != nil)
                 .help("スキャンする場所を選んで始めます")
             }
+            ToolbarItem {
+                Button { model.openLogs() } label: {
+                    Label("動作ログ", systemImage: "list.bullet.rectangle")
+                }
+                .labelStyle(.titleAndIcon)
+                .help("これまでのスキャンと削除の記録を確認します")
+            }
         }
         .sheet(isPresented: $model.showingSettings) { SettingsView(model: model) }
+        .sheet(isPresented: $model.showingLogs) { LogView(model: model) }
         .overlay {
             if let busy = model.busy {
                 ProgressView(busy)
@@ -100,6 +108,8 @@ struct ContentView: View {
             model.openSettings()
         case "results":
             model.scan()
+        case "logs":
+            model.openLogs()
         case "confirm", "confirm-delete":
             model.scan()
             // スキャン（別の Task で進む）が終わるまで待つ。キャンセルされたら何もしない
@@ -118,7 +128,7 @@ struct ContentView: View {
         // 画面確認用の撮影（MACCLEANER_SHOT=<出力先の接頭辞>）。通常の起動では働かない。
         // 外から screencapture で撮るには画面収録の許可が要るため、アプリ自身が自分のウィンドウを描いて保存する
         guard let prefix = env["MACCLEANER_SHOT"], !prefix.isEmpty else { return }
-        // スキャンの終了を待ち、さらにシートや確認の画面の表示アニメーションが済むまで待つ
+        // スキャンとログの読み込みの終了を待ち、さらにシートや確認の画面の表示アニメーションが済むまで待つ
         // キャンセルされたら（ビューが閉じられた等）撮影も終了もしない
         guard await waitWhileBusy() else { return }
         do {
@@ -138,9 +148,9 @@ struct ContentView: View {
         }
     }
 
-    /// スキャンが終わるまで待つ。途中でキャンセルされたら false を返す
+    /// スキャンと動作ログの読み込みが終わるまで待つ。途中でキャンセルされたら false を返す
     private func waitWhileBusy() async -> Bool {
-        while model.busy != nil {
+        while model.busy != nil || model.logLoading {
             if Task.isCancelled { return false }
             // キャンセル時は Task.sleep が投げるので、握りつぶさず待機をやめる
             do {
@@ -182,18 +192,34 @@ struct ContentView: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if model.optionsChangedSinceScan {
-                    HStack {
-                        Image(systemName: "info.circle")
-                        Text("スキャンする場所や除外の設定を変更しました。再スキャンすると一覧に反映されます。")
-                        Spacer()
-                        // 選択画面を通す（外付け・ネットワークの注意を見てから始められるように）
-                        Button("再スキャン…") { model.openSettings() }.disabled(model.busy != nil)
+                // 両方の帯が必要なときは縦に並べる
+                VStack(spacing: 0) {
+                    if model.optionsChangedSinceScan {
+                        HStack {
+                            Image(systemName: "info.circle")
+                            Text("スキャンする場所や除外の設定を変更しました。再スキャンすると一覧に反映されます。")
+                            Spacer()
+                            // 選択画面を通す（外付け・ネットワークの注意を見てから始められるように）
+                            Button("再スキャン…") { model.openSettings() }.disabled(model.busy != nil)
+                        }
+                        .font(.callout)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.bar)
                     }
-                    .font(.callout)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.bar)
+                    if model.unreadableCount > 0 {
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle")
+                            Text("読めなかった場所が \(model.unreadableCount) 件あります。そこにある項目は一覧に出ていません。")
+                            Spacer()
+                            Button("詳細…") { model.showUnreadableDetails() }
+                                .accessibilityLabel("読めなかった場所の詳細を表示")
+                        }
+                        .font(.callout)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.bar)
+                    }
                 }
             }
     }

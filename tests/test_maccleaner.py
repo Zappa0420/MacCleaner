@@ -11,14 +11,16 @@ import shutil
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta
 from unittest import mock
 from pathlib import Path
 
-from maccleaner import scanners
+from maccleaner import refs, scanners
 from maccleaner import cli as cli_module
 from maccleaner.cli import main
 from maccleaner.config import Settings
 from maccleaner.refs import is_referenced
+from maccleaner.runlog import RunLog, list_logs
 from maccleaner.trash import TrashError, delete_many, ensure_allowed, move_to_trash, resolve_anchors
 
 DAY = 86400
@@ -570,6 +572,199 @@ class MacFilesTests(Base):
             self.run_main("scan", "--mac-files-in", str(self.root / "nope"))
 
 
+def log_name(command: str, days_ago: float, pid: int = 1) -> str:
+    """RunLog と同じ形の、days_ago 日前の日時を持つログの名前。"""
+    stamp = (datetime.now() - timedelta(days=days_ago)).strftime("%Y%m%d_%H%M%S")
+    return f"{stamp}_{command}_{pid}.jsonl"
+
+
+class NoticesTests(Base):
+    """スキャン中に読めなかった場所の収集。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.disk = self.root / "disk"
+        self.store = make_file(self.disk / "photos/.DS_Store", 1)
+        self.locked = self.disk / "locked"
+        make_file(self.locked / ".DS_Store", 1)
+        self.settings.mac_targets = [self.disk]
+
+    def lock(self, path: Path) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root ではアクセス許可の検査が効かない")
+        os.chmod(path, 0)
+        # 後片付け（一時フォルダの削除）ができるよう、テスト後に権限を戻す
+        self.addCleanup(os.chmod, path, 0o755)
+
+    def test_unreadable_folder_is_noticed_and_others_are_found(self) -> None:
+        self.lock(self.locked)
+        notices = scanners.Notices()
+        items = scanners.scan(self.settings, ("macfiles",), notices=notices)
+        self.assertEqual([i.path for i in items], [self.store])
+        self.assertEqual(notices.total, 1)
+        self.assertEqual(notices.items, [{"path": str(self.locked), "message": "アクセスが許可されていません"}])
+
+    def test_unreadable_cache_folder_is_noticed(self) -> None:
+        cache = self.lib / "Caches/com.example.locked"
+        make_file(cache / "data", 60)
+        age_tree(cache, 60)
+        old = make_file(self.lib / "Caches/com.example.old/data", 60)
+        age_tree(old.parent, 60)
+        self.lock(cache)
+        notices = scanners.Notices()
+        items = scanners.scan(self.settings, ("caches",), notices=notices)
+        self.assertEqual([i.path for i in items], [old.parent])
+        self.assertEqual([n["path"] for n in notices.items], [str(cache)])
+
+    def test_missing_places_are_not_noticed(self) -> None:
+        # Application Support などは擬似ホームに存在しない。存在しないのは異常ではない
+        shutil.rmtree(self.lib / "Caches")
+        self.settings.tmp_dir = self.root / "no-such-tmp"
+        self.settings.mac_targets = [self.root / "no-such-disk"]
+        notices = scanners.Notices()
+        scanners.scan(self.settings, notices=notices)
+        self.assertEqual((notices.total, notices.items), (0, []))
+
+    def test_scan_without_notices_still_works(self) -> None:
+        self.lock(self.locked)
+        self.assertEqual([i.path for i in scanners.scan(self.settings, ("macfiles",))], [self.store])
+
+    def ordered_scandir(self, reverse: bool):
+        """os.scandir を、名前順（reverse なら逆順）に項目を返すものに差し替える。
+
+        tree_stats の結果が、ファイルシステムの列挙順序に左右されないことを確かめるため。
+        """
+        real = os.scandir
+
+        class Ordered:
+            def __init__(self, path) -> None:
+                with real(path) as it:  # 一覧を取得できない場合は本物と同じ例外を出す
+                    self.entries = sorted(it, key=lambda e: e.name, reverse=reverse)
+
+            def __enter__(self):
+                return iter(self.entries)
+
+            def __exit__(self, *exc) -> None:
+                return None
+
+        return mock.patch.object(scanners.os, "scandir", Ordered)
+
+    def test_unreadable_folder_after_special_file_is_noticed(self) -> None:
+        # 特殊ファイル（FIFO）で候補から外れることが決まった後も、
+        # 同じツリーの権限のないサブフォルダは「読めなかった場所」に入る
+        cache = self.lib / "Caches/com.example.mixed"
+        make_file(cache / "data", 60)
+        os.mkfifo(cache / "pipe")
+        locked = cache / "sub"
+        make_file(locked / "data", 60)
+        age_tree(cache, 60)
+        self.lock(locked)
+        # "pipe" と "sub" のどちらが先に列挙されても同じ結果になること
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse), self.ordered_scandir(reverse):
+                notices = scanners.Notices()
+                items = scanners.scan(self.settings, ("caches",), notices=notices)
+                self.assertEqual(items, [])
+                self.assertEqual([n["path"] for n in notices.items], [str(locked)])
+                # notices を渡さない場合も、候補にならないことは変わらない
+                self.assertIsNone(scanners.tree_stats(cache))
+
+    def test_unreadable_app_folder_is_noticed(self) -> None:
+        # アプリを探す場所が読めないと「参照元なし」と誤判定し得るので知らせる。存在しない場所は知らせない
+        locked_apps = self.root / "LockedApps"
+        locked_apps.mkdir()
+        locked_agents = self.root / "LockedAgents"
+        locked_agents.mkdir()
+        self.settings.app_dirs = [self.apps, locked_apps, self.root / "no-such-apps"]
+        self.settings.launchd_dirs = [self.lib / "LaunchAgents", locked_agents,
+                                      self.root / "no-such-agents"]
+        self.add_app("Visible", "com.example.visible")
+        self.lock(locked_apps)
+        self.lock(locked_agents)
+        notices = scanners.Notices()
+        scanners.scan(self.settings, ("orphans", "leftovers"), notices=notices)
+        self.assertEqual(sorted(n["path"] for n in notices.items),
+                         sorted([str(locked_apps), str(locked_agents)]))
+        self.assertEqual(notices.total, 2)  # orphans と leftovers で 2 回調べても 1 回だけ数える
+
+    def test_limit_and_total(self) -> None:
+        notices = scanners.Notices()
+        error = PermissionError(13, "Permission denied")
+        for n in range(scanners.MAX_NOTICES + 50):
+            notices.add(f"/x/{n}", error)
+        notices.add("/x/0", error)  # 同じ場所は 1 回だけ
+        notices.add("/x/gone", FileNotFoundError(2, "No such file"))
+        self.assertEqual(scanners.MAX_NOTICES, 200)
+        self.assertEqual(len(notices.items), 200)
+        self.assertEqual(notices.total, 250)
+        self.assertEqual(notices.overflow, 50)
+
+    def test_watched_failure_after_limit_is_counted(self) -> None:
+        # 指定した場所の配下の失敗が、保持上限の後に初めて現れても数える
+        notices = scanners.Notices(watch=[Path("/Volumes/USB/")])
+        error = PermissionError(13, "Permission denied")
+        for n in range(scanners.MAX_NOTICES):
+            notices.add(f"/x/{n}", error)
+        self.assertEqual(notices.watched_total, 0)
+        notices.add("/Volumes/USB/photos/locked", error)
+        notices.add("/Volumes/USB/photos/locked", error)  # 上限の後の重複も 1 回だけ
+        self.assertEqual(len(notices.items), scanners.MAX_NOTICES)
+        self.assertEqual(notices.watched_total, 1)
+        notices.add("/Volumes/USB", error)  # 場所そのもの
+        self.assertEqual(notices.watched_total, 2)
+
+    def test_watch_does_not_match_name_prefix(self) -> None:
+        # /Volumes/USB は /Volumes/USB2 の配下ではない。末尾の区切りの有無にも左右されない
+        for root in ("/Volumes/USB", "/Volumes/USB/"):
+            with self.subTest(root=root):
+                notices = scanners.Notices(watch=[root])
+                error = PermissionError(13, "Permission denied")
+                notices.add("/Volumes/USB2/locked", error)
+                notices.add("/Volumes/USB2", error)
+                self.assertEqual((notices.total, notices.watched_total), (2, 0))
+                notices.add("/Volumes/USB/locked", error)
+                self.assertEqual(notices.watched_total, 1)
+
+    def test_launchd_listing_failure_is_noticed(self) -> None:
+        # 開けた後、列挙の途中で失敗した場合も知らせる（glob は黙って空を返していた）
+        agents = self.root / "SystemAgents"
+        agents.mkdir()
+        (agents / "com.example.agent.plist").write_bytes(plistlib.dumps({"Label": "com.example.Agent"}))
+        self.settings.launchd_dirs = [agents]
+        # 正常時はラベルとファイル名が得られ、何も知らせない
+        notices = scanners.Notices()
+        self.assertEqual(refs.launchd_labels(self.settings, notices), {"com.example.agent"})
+        self.assertEqual(notices.total, 0)
+        real = os.scandir
+
+        class Failing:
+            def __init__(self, path) -> None:
+                self.inner = real(path)
+
+            def __enter__(self):
+                def entries():
+                    raise PermissionError(13, "Permission denied", str(agents))
+                    yield  # 反復を始めた時点で失敗する生成器にする
+                return entries()
+
+            def __exit__(self, *exc) -> None:
+                self.inner.close()
+
+        notices = scanners.Notices()
+        with mock.patch.object(refs.os, "scandir", Failing):
+            labels = refs.launchd_labels(self.settings, notices)
+        self.assertEqual(labels, set())
+        self.assertEqual(notices.items, [{"path": str(agents), "message": "アクセスが許可されていません"}])
+
+    def test_messages(self) -> None:
+        notices = scanners.Notices()
+        notices.add("/a", OSError(1, "Operation not permitted"))  # EPERM
+        notices.add("/b", OSError(5, "Input/output error"))
+        notices.add("/c", OSError("理由不明"))
+        self.assertEqual([n["message"] for n in notices.items],
+                         ["アクセスが許可されていません", os.strerror(5), "理由不明"])
+
+
 class TrashTests(Base):
     def test_rejects_outside_allowed_roots(self) -> None:
         outside = make_file(self.home / "Documents/keep.txt", 90)
@@ -919,6 +1114,164 @@ class CliTests(Base):
         self.assertEqual(code, 0)
         self.assertFalse(json.loads(out)["permanent"])
         self.assertTrue((self.home / ".Trash/old.log").exists())
+
+    def lock_mac_folder(self) -> Path:
+        """Mac 特有のファイルを探す場所に、読めないフォルダを 1 つ作る。"""
+        if os.geteuid() == 0:
+            self.skipTest("root ではアクセス許可の検査が効かない")
+        disk = self.root / "disk"
+        locked = disk / "locked"
+        make_file(locked / ".DS_Store", 1)
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o755)
+        return disk
+
+    def test_scan_json_stays_array_and_report_is_object(self) -> None:
+        disk = self.lock_mac_folder()
+        _code, out, _ = self.run_cli("scan", "--json", "--mac-files-in", str(disk))
+        self.assertIsInstance(json.loads(out), list)
+        code, out, _ = self.run_cli("scan", "--json", "--report", "--mac-files-in", str(disk))
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual({r["category"] for r in report["items"]}, {"logs", "orphans"})
+        self.assertEqual(report["unreadable"],
+                         [{"path": str(disk / "locked"), "message": "アクセスが許可されていません"}])
+        self.assertEqual(report["unreadable_total"], 1)
+        self.assertEqual(report["unreadable_in_targets"], 1)
+        self.assertTrue(Path(report["log"]).is_file())
+
+    def test_report_unreadable_in_targets_ignores_other_places(self) -> None:
+        # 指定した場所と無関係な場所だけが読めない場合は 0（名前が前方一致するだけの場所も無関係）
+        if os.geteuid() == 0:
+            self.skipTest("root ではアクセス許可の検査が効かない")
+        disk = self.root / "disk"
+        make_file(disk / "photos/.DS_Store", 1)
+        other = self.root / "disk2"
+        other.mkdir()
+        os.chmod(other, 0)
+        self.addCleanup(os.chmod, other, 0o755)
+        self.settings.launchd_dirs = [self.lib / "LaunchAgents", other]
+        code, out, _ = self.run_cli("scan", "--json", "--report", "--mac-files-in", str(disk))
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["unreadable_total"], 1)
+        self.assertEqual(report["unreadable_in_targets"], 0)
+
+    def test_report_requires_json(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_cli("scan", "--report")
+
+    def test_scan_logs_and_prints_unreadable(self) -> None:
+        disk = self.lock_mac_folder()
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            code, _out, _ = self.run_cli("scan", "--mac-files-in", str(disk))
+        self.assertEqual(code, 0)
+        self.assertIn("読めなかった場所: 1 件", err.getvalue())
+        self.assertIn(f"  {disk / 'locked'}（アクセスが許可されていません）", err.getvalue())
+        unreadable = [r for r in self.logs() if r["event"] == "unreadable"]
+        self.assertEqual([(r["path"], r["message"]) for r in unreadable],
+                         [(str(disk / "locked"), "アクセスが許可されていません")])
+
+    def test_unreadable_more_is_logged_over_limit(self) -> None:
+        real_add = scanners.Notices.add
+
+        def scan_with_many(settings, categories, notices=None):
+            for n in range(scanners.MAX_NOTICES + 3):
+                real_add(notices, f"/x/{n}", PermissionError(13, "denied"))
+            return []
+
+        with mock.patch("maccleaner.cli.scan", side_effect=scan_with_many):
+            self.run_cli("scan", "--json")
+        records = self.logs()
+        self.assertEqual(sum(1 for r in records if r["event"] == "unreadable"), 200)
+        self.assertEqual([r["count"] for r in records if r["event"] == "unreadable_more"], [3])
+
+    def test_clean_json_has_unreadable(self) -> None:
+        disk = self.lock_mac_folder()
+        code, out = self.run_select([str(self.old_log)], "--yes", "--mac-files-in", str(disk))
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result["moved"], 1)
+        self.assertEqual(result["unreadable_total"], 1)
+        self.assertEqual(result["unreadable_in_targets"], 1)
+        self.assertEqual(result["unreadable"][0]["path"], str(disk / "locked"))
+        # 対象が 0 件で早く返す経路にも同じキーがある
+        code, out = self.run_select([], "--yes")
+        self.assertEqual(json.loads(out)["unreadable"], [])
+        self.assertEqual(json.loads(out)["unreadable_total"], 0)
+        self.assertEqual(json.loads(out)["unreadable_in_targets"], 0)
+        code, out = self.run_select([], "--yes", "--mac-files-in", str(disk))
+        self.assertEqual(json.loads(out)["unreadable_in_targets"], 1)
+
+    def test_logs_json_lists_newest_first(self) -> None:
+        log_dir = self.settings.log_dir
+        log_dir.mkdir(parents=True)
+        older = log_dir / log_name("clean", 2)
+        newer = log_dir / log_name("scan", 1)
+        older.write_text("{}\n")
+        newer.write_text("{}\n{}\n")
+        (log_dir / "notes.jsonl").write_text("x")
+        (log_dir / "20261301_000000_scan_1.jsonl").write_text("x")  # 13 月は日時として成り立たない
+        os.symlink(older, log_dir / log_name("scan", 0.5, pid=2))
+        before = sorted(p.name for p in log_dir.iterdir())
+        code, out, _ = self.run_cli("logs", "--json")
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result["dir"], str(log_dir))
+        self.assertEqual([f["name"] for f in result["files"]], [newer.name, older.name])
+        self.assertEqual([f["command"] for f in result["files"]], ["scan", "clean"])
+        self.assertEqual(result["files"][0]["size"], newer.stat().st_size)
+        self.assertEqual(result["files"][0]["path"], str(newer))
+        self.assertEqual(result["files"][1]["time"],
+                         datetime.strptime(older.name[:15], "%Y%m%d_%H%M%S").isoformat())
+        # logs は新しいログを作らない
+        self.assertEqual(sorted(p.name for p in log_dir.iterdir()), before)
+
+    def test_logs_text(self) -> None:
+        code, out, _ = self.run_cli("logs")
+        self.assertEqual(code, 0)
+        self.assertIn("実行ログはありません", out)
+        self.assertFalse(self.settings.log_dir.exists())
+        self.run_cli("scan")
+        _code, out, _ = self.run_cli("logs")
+        self.assertIn("スキャン", out)
+        self.assertIn(f"保存先: {self.settings.log_dir}", out)
+
+    def test_old_logs_are_pruned(self) -> None:
+        log_dir = self.settings.log_dir
+        log_dir.mkdir(parents=True)
+        old_scan = log_dir / log_name("scan", 31)
+        recent_scan = log_dir / log_name("scan", 29)
+        old_clean = log_dir / log_name("clean", 31)
+        ancient_clean = log_dir / log_name("clean", 366)
+        other = log_dir / "20200101_000000_scan_x.jsonl"  # パターンに合わない
+        ancient_target = self.root / log_name("scan", 400, pid=9)
+        link = log_dir / log_name("scan", 400, pid=8)
+        for path in (old_scan, recent_scan, old_clean, ancient_clean, other, ancient_target):
+            path.write_text("{}\n")
+        os.symlink(ancient_target, link)
+        log = RunLog(self.settings, "scan")
+        log.close()
+        self.assertFalse(old_scan.exists())
+        self.assertFalse(ancient_clean.exists())
+        self.assertTrue(recent_scan.exists() and old_clean.exists() and other.exists())
+        self.assertTrue(link.is_symlink() and ancient_target.exists())
+        self.assertTrue(log.path.exists())
+        self.assertEqual([entry.path for entry in list_logs(log_dir) if entry.path == log.path], [log.path])
+
+    def test_log_name_with_trailing_newline_is_ignored(self) -> None:
+        # 末尾に改行が付いた名前は RunLog のログではない。期限を過ぎていても消さず、一覧にも出さない
+        log_dir = self.settings.log_dir
+        log_dir.mkdir(parents=True)
+        odd = log_dir / "20200101_000000_scan_1.jsonl\n"
+        odd.write_text("{}\n")
+        log = RunLog(self.settings, "scan")
+        log.close()
+        self.assertTrue(odd.exists())
+        self.assertEqual([entry.path for entry in list_logs(log_dir)], [log.path])
+        _code, out, _ = self.run_cli("logs", "--json")
+        self.assertNotIn(odd.name, [f["name"] for f in json.loads(out)["files"]])
 
     def test_rejects_non_positive_days(self) -> None:
         with self.assertRaises(SystemExit):

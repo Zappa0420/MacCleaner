@@ -67,6 +67,12 @@ def is_inside_mac_skipped(path: Path) -> bool:
     return False
 
 
+# 実行ログ（~/.local/share/maccleaner/logs）を残す日数。ファイル名の日時で判定し、これより古いものは
+# 次の実行時に自動で消す。スキャンのログは見つけた項目をすべて書くため 1 回で数 MB になり得るので短く、
+# 削除（clean）のログは「何をどこから消したか」の唯一の記録なので長く残す
+SCAN_LOG_KEEP_DAYS = 30
+CLEAN_LOG_KEEP_DAYS = 365
+
 # アンインストール済みアプリのデータが残りやすい ~/Library 配下の場所。
 # Containers / Group Containers はシステムが保護していて移動できない場合があるため含めない
 LEFTOVER_DIRS = ("Application Support", "HTTPStorages", "WebKit", "Cookies")
