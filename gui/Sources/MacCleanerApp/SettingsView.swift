@@ -76,14 +76,15 @@ struct SettingsView: View {
                     placeRow(path, isOn: false, registered: false)
                 }
             }
-            .frame(height: 120)
+            .frame(height: 150)
             .clipShape(RoundedRectangle(cornerRadius: 6))
 
             if !model.warnedTargets.isEmpty {
                 // 外付け・ネットワークのディスクを選んだときは、始める前に注意を促す
                 Label {
                     Text("外付け・ネットワークのディスクが選ばれています。共有しているディスクでは、削除がほかの人や機器にも影響します。"
-                         + "ネットワークのディスクにはゴミ箱がないことがあり、削除すると元に戻せません。スキャンに時間がかかることもあります。")
+                         + "ネットワークのディスクにはゴミ箱がないことがあり、削除すると元に戻せません。スキャンに時間がかかることもあります。"
+                         + "初めて探すときは、macOS がアクセスの許可を確認することがあり、答えるまでスキャンは進みません。")
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)

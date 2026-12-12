@@ -353,7 +353,13 @@ final class Model: ObservableObject {
                 refresh()
                 if expanded.isEmpty { resetExpansion() }
             } catch {
-                alert = error.localizedDescription
+                if isAutoRescan {
+                    // 削除後の自動の再スキャンでは、直前の削除結果の alert を上書きせず末尾に足す。
+                    // 何を削除できたかは、一覧の更新に失敗しても利用者に伝える必要があるため
+                    alert = (alert.map { $0 + "\n\n" } ?? "") + "一覧を更新できませんでした: " + error.localizedDescription
+                } else {
+                    alert = error.localizedDescription
+                }
             }
             busy = nil
         }

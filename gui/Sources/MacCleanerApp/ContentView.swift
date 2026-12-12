@@ -36,6 +36,7 @@ struct ContentView: View {
                     Label(model.scanned ? "再スキャン…" : "スキャン…",
                           systemImage: model.scanned ? "arrow.clockwise" : "play.fill")
                 }
+                .labelStyle(.titleAndIcon)
                 .disabled(model.busy != nil)
                 .help("スキャンする場所を選んで始めます")
             }
@@ -79,13 +80,50 @@ struct ContentView: View {
         } message: {
             Text(model.alert ?? "")
         }
-        .task {
-            // 起動直後は自動でスキャンしない（利用者が設定を確かめてから始められるように）。
-            // 自己診断（MACCLEANER_SELFTEST）のときだけ、操作なしで始める
-            if ProcessInfo.processInfo.environment["MACCLEANER_SELFTEST"]?.isEmpty == false {
-                model.scan()
-            }
+        .task { await runLaunchHook() }
+    }
+
+    /// 起動直後の処理。
+    /// 起動直後は自動でスキャンしない（利用者が設定を確かめてから始められるように）。
+    /// 自己診断（MACCLEANER_SELFTEST）と画面確認（MACCLEANER_SHOW）のときだけ、操作なしで動く
+    private func runLaunchHook() async {
+        let env = ProcessInfo.processInfo.environment
+        if env["MACCLEANER_SELFTEST"]?.isEmpty == false {
+            model.scan()
+            return
         }
+        // 画面確認用（画面写真を撮るため、操作なしで特定の画面を出す）。
+        // 環境変数 MACCLEANER_SHOW を付けたときだけ働き、通常の起動では何もしない。
+        // confirm 系は確認の画面を出すだけで、ボタンは押さないので何も削除されない
+        switch env["MACCLEANER_SHOW"] {
+        case "settings":
+            model.openSettings()
+        case "results":
+            model.scan()
+        case "confirm", "confirm-delete":
+            model.scan()
+            // スキャン（別の Task で進む）が終わるまで待つ
+            while model.busy != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            // 選択が空なら確認の画面は出さない（撮影と終了は下で続ける）
+            if !model.checked.isEmpty {
+                if env["MACCLEANER_SHOW"] == "confirm" {
+                    model.confirmingTrash = true
+                } else {
+                    model.confirmingDelete = true
+                }
+            }
+        default:
+            return
+        }
+        // 画面確認用の撮影（MACCLEANER_SHOT=<出力先の接頭辞>）。通常の起動では働かない。
+        // 外から screencapture で撮るには画面収録の許可が要るため、アプリ自身が自分のウィンドウを描いて保存する
+        guard let prefix = env["MACCLEANER_SHOT"], !prefix.isEmpty else { return }
+        // スキャンの終了を待ち、さらにシートや確認の画面の表示アニメーションが済むまで待つ
+        while model.busy != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        _ = Snapshot.saveAllWindows(prefix: prefix)
+        // シートや確認の画面が開いていると NSApp.terminate では終了しないため、直ちにプロセスを終える
+        exit(0)
     }
 
     private var sidebar: some View {
