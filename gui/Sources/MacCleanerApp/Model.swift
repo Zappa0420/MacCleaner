@@ -91,6 +91,9 @@ final class Model: ObservableObject {
     }
     @Published private(set) var busy: String?  // 進行中の作業の説明。nil なら待機中
     @Published var alert: String?
+    /// 確認ダイアログ（ゴミ箱へ移動／今すぐ消去）を表示中か
+    @Published var confirmingTrash = false
+    @Published var confirmingDelete = false
 
     func stats(_ categoryID: String) -> (count: Int, size: Int) {
         let group = categoryID.isEmpty ? rows : rows.filter { $0.category == categoryID }
