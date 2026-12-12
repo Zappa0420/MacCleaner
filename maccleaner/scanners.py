@@ -44,24 +44,45 @@ class Notices:
     これまでは黙って飛ばしていたため、アクセス許可のない外付けディスクなどを指定すると
     理由が分からないまま 0 件になっていた。存在しない場所は異常ではないので数えない。
     同じ場所は 1 回だけ数え、保持するのは MAX_NOTICES 件まで（total は上限を超えても数える）。
+    watch に場所を渡すと、その場所そのもの・配下の失敗の件数を watched_total に数える。
     """
 
-    def __init__(self, limit: int = MAX_NOTICES) -> None:
+    def __init__(self, limit: int = MAX_NOTICES, watch=None) -> None:
         self.limit = limit
         self.items: list[dict] = []
         self.total = 0
         self._seen: set[str] = set()
+        # 見張る場所（利用者が指定した探す場所など）。その場所そのもの・配下の失敗を
+        # watched_total に数える。保持する items は上限で打ち切られるため、上限の後に
+        # 初めて現れた失敗も呼び出し側（GUI など）が見落とさないよう、件数は別に数える。
+        # 末尾の区切りに左右されないよう、区切りを取り除いた形で持つ（ルート "/" は "" になり、
+        # 下の _watched では「すべての絶対パスが配下」として扱われる）
+        self._watch = [str(root).rstrip(os.sep) for root in (watch or [])]
+        self.watched_total = 0
 
     def add(self, path, error: OSError) -> None:
         if isinstance(error, (FileNotFoundError, NotADirectoryError)):
             return
         key = str(path)
+        # _seen には保持しなかった分も含めてすべての場所を入れるので、上限を超えた後の
+        # 重複も 1 回だけ数える（total も watched_total も、同じ場所を 2 回数えることはない）
         if key in self._seen:
             return
         self._seen.add(key)
         self.total += 1
+        if self._watched(key):
+            self.watched_total += 1
         if len(self.items) < self.limit:
             self.items.append({"path": key, "message": _error_message(error)})
+
+    def _watched(self, key: str) -> bool:
+        """key が見張る場所のどれか、そのもの又は配下か。
+
+        単純な前方一致だと /Volumes/USB が /Volumes/USB2/... に一致してしまうので、
+        「同じ」か「見張る場所 + 区切り」で始まるかで判定する。
+        """
+        key = key.rstrip(os.sep)
+        return any(key == root or key.startswith(root + os.sep) for root in self._watch)
 
     @property
     def overflow(self) -> int:

@@ -373,8 +373,10 @@ final class Model: ObservableObject {
                     }
                     // 読めなかった場所は、利用者が指定した探す場所（またはその配下）が含まれるときだけ
                     // alert に出す。macOS が保護しているフォルダ（~/Library/Cookies など）だけなら
-                    // 毎回同じ警告になるため、一覧の上の帯（「詳細…」付き）だけで知らせる
-                    if UnreadableReport.needsAlert(report.unreadable, targets: used.enabledTargets),
+                    // 毎回同じ警告になるため、一覧の上の帯（「詳細…」付き）だけで知らせる。
+                    // 一覧は CLI の上限件数までしか無いので、CLI が全件から数えた件数があればそれを優先する
+                    if UnreadableReport.needsAlert(report.unreadable, targets: used.enabledTargets,
+                                                   countedInTargets: report.unreadableInTargets),
                        let message = unreadableMessage {
                         notices.append(message)
                     }

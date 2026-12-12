@@ -42,7 +42,14 @@ public enum UnreadableReport {
     /// 利用者が指定した「Mac 特有のファイルを探す場所」（targets）そのもの、またはその配下が
     /// 読めなかったときだけ true。ホームのライブラリ内の保護フォルダ（~/Library/Cookies など）は
     /// 毎回読めないため、それだけなら alert を出さず一覧上の帯だけで知らせる。
-    public static func needsAlert(_ unreadable: [Unreadable], targets: [String]) -> Bool {
+    ///
+    /// - Parameter countedInTargets: CLI が数えた「探す場所そのもの・配下で読めなかった件数」
+    ///   （`unreadable_in_targets`）。CLI は一覧（`unreadable`）を上限件数までしか返さないため、
+    ///   全件を数えているのは CLI だけ。nil でなければこの件数だけで判定し、一覧は見ない。
+    ///   nil（古い CLI）のときは、保持している一覧と targets から判定する。
+    public static func needsAlert(_ unreadable: [Unreadable], targets: [String],
+                                  countedInTargets: Int? = nil) -> Bool {
+        if let countedInTargets { return countedInTargets > 0 }
         // target 末尾の "/" を取り除いて比べる（"/" だけの target は全体を指すので "" になり、
         // 下の prefix "/" で全パスに一致する）。空文字の target は無視する
         let normalized = targets.compactMap { target -> String? in

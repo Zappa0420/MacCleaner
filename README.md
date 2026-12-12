@@ -93,7 +93,7 @@ python3 -m maccleaner logs
 | `--exclude 場所` | 検出から外すフォルダやディスク（複数指定可） |
 | `--all` | 検出した項目をすべて表示する（既定はカテゴリごとに上位 10 件） |
 | `--json` | 結果を JSON で出力する |
-| `--report` | `scan --json` で、検出結果の配列の代わりに、読めなかった場所と実行ログのパスを加えたオブジェクト（`items`・`unreadable`・`unreadable_total`・`log`）を出力する（`--json` が必要） |
+| `--report` | `scan --json` で、検出結果の配列の代わりに、読めなかった場所と実行ログのパスを加えたオブジェクト（`items`・`unreadable`・`unreadable_total`・`unreadable_in_targets`・`log`）を出力する（`--json` が必要） |
 | `--permanent` | `clean` で、ゴミ箱へ移さず完全に消去する（元に戻せません）。指定しなければゴミ箱へ移します。確認を省く `--yes` とは併用できません |
 | `--select-stdin` | `clean` で、標準入力の JSON 配列にあるパスだけを対象にする（GUI 用。`--yes` が必要） |
 

@@ -138,7 +138,8 @@ def _read_selection(stdin: TextIO) -> set[str]:
 def _scan_logged(settings: Settings, categories: tuple[str, ...],
                  log: RunLog) -> tuple[list[Item], Notices]:
     """スキャンし、読めなかった場所を実行ログへ書く。上限を超えて保持しなかった分は件数だけ書く。"""
-    notices = Notices()
+    # 利用者が指定した探す場所（--mac-files-in）の失敗は、保持上限の後でも件数で分かるようにする
+    notices = Notices(watch=settings.mac_targets)
     items = scan(settings, categories, notices=notices)
     for entry in notices.items:
         log.write("unreadable", path=entry["path"], message=entry["message"])
@@ -236,6 +237,7 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             if args.json and args.report:
                 json.dump({"items": [_item_record(i) for i in items], "unreadable": notices.items,
                            "unreadable_total": notices.total,
+                           "unreadable_in_targets": notices.watched_total,
                            "log": str(log.path) if log.path else None},
                           out, ensure_ascii=False, indent=2)
                 print(file=out)
@@ -266,7 +268,8 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
                 json.dump({"moved": 0, "failed": len(errors), "size": 0, "errors": errors,
                            "permanent": permanent,
                            "log": str(log.path) if log.path else None,
-                           "unreadable": notices.items, "unreadable_total": notices.total},
+                           "unreadable": notices.items, "unreadable_total": notices.total,
+                           "unreadable_in_targets": notices.watched_total},
                           out, ensure_ascii=False)
                 print(file=out)
             return 1 if errors else 0
@@ -330,7 +333,8 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             # unreadable は最後のスキャン（確認後に再スキャンした場合はそちら）で読めなかった場所
             json.dump({"moved": moved, "failed": failed, "size": freed, "errors": errors,
                        "permanent": permanent, "log": str(log.path),
-                       "unreadable": notices.items, "unreadable_total": notices.total},
+                       "unreadable": notices.items, "unreadable_total": notices.total,
+                       "unreadable_in_targets": notices.watched_total},
                       out, ensure_ascii=False)
             print(file=out)
         elif permanent:

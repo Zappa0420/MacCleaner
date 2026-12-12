@@ -33,10 +33,13 @@ struct Backend {
         /// 再スキャンで読めなかった場所。古い CLI は返さないので省略可能
         let unreadable: [Unreadable]?
         let unreadableTotal: Int?
+        /// 読めなかった場所のうち探す場所そのもの・配下の件数（上限を超えた分も含む）。古い CLI は返さない
+        let unreadableInTargets: Int?
 
         enum CodingKeys: String, CodingKey {
             case moved, failed, size, errors, log, unreadable
             case unreadableTotal = "unreadable_total"
+            case unreadableInTargets = "unreadable_in_targets"
         }
     }
 
@@ -47,11 +50,15 @@ struct Backend {
         let unreadable: [Unreadable]
         /// 読めなかった場所の総数
         let unreadableTotal: Int
+        /// 読めなかった場所のうち、利用者が指定した探す場所そのもの・配下の件数。
+        /// CLI が上限を超えた分も含めて数えたもの。古い CLI は返さないので nil
+        let unreadableInTargets: Int?
         let log: String?
 
         enum CodingKeys: String, CodingKey {
             case items, unreadable, log
             case unreadableTotal = "unreadable_total"
+            case unreadableInTargets = "unreadable_in_targets"
         }
 
         init(from decoder: Decoder) throws {
@@ -59,6 +66,7 @@ struct Backend {
             items = try container.decode([ScanItem].self, forKey: .items)
             unreadable = try container.decodeIfPresent([Unreadable].self, forKey: .unreadable) ?? []
             unreadableTotal = try container.decodeIfPresent(Int.self, forKey: .unreadableTotal) ?? unreadable.count
+            unreadableInTargets = try container.decodeIfPresent(Int.self, forKey: .unreadableInTargets)
             log = try container.decodeIfPresent(String.self, forKey: .log)
         }
     }

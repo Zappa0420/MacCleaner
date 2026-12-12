@@ -275,6 +275,27 @@ final class RunLogTests: XCTestCase {
         XCTAssertFalse(UnreadableReport.needsAlert(unreadable("/Volumes/USB2/x"), targets: ["/Volumes/USB/"]))
     }
 
+    func testNeedsAlertWhenCountedInTargetsBeyondRetainedList() {
+        // CLI は一覧を最大 200 件しか返さない。探す場所の失敗が 201 件目以降にしか無くても、
+        // CLI が数えた件数が 1 以上なら alert を出す
+        XCTAssertTrue(UnreadableReport.needsAlert(unreadable("/Users/me/Library/Cookies"),
+                                                  targets: ["/Volumes/USB"], countedInTargets: 1))
+    }
+
+    func testNoAlertWhenCountedInTargetsIsZero() {
+        // 全件を数えているのは CLI だけなので、一覧に該当があっても CLI の数（0）を優先する
+        XCTAssertFalse(UnreadableReport.needsAlert(unreadable("/Volumes/USB/x"),
+                                                   targets: ["/Volumes/USB"], countedInTargets: 0))
+    }
+
+    func testCountedInTargetsNilFallsBackToRetainedList() {
+        // 古い CLI（unreadable_in_targets を返さない）では、今までどおり一覧と targets で判定する
+        XCTAssertTrue(UnreadableReport.needsAlert(unreadable("/Volumes/USB/x"),
+                                                  targets: ["/Volumes/USB"], countedInTargets: nil))
+        XCTAssertFalse(UnreadableReport.needsAlert(unreadable("/Users/me/Library/Cookies"),
+                                                   targets: ["/Volumes/USB"], countedInTargets: nil))
+    }
+
     func testUnreadableMessageNoneIsNil() {
         XCTAssertNil(UnreadableReport.message([], total: 0, home: home))
     }

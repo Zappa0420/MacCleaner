@@ -108,17 +108,17 @@ def launchd_labels(settings: Settings, notices: Notices | None = None) -> set[st
     labels: set[str] = set()
     user_agents = settings.library / "LaunchAgents"
     for root in settings.launchd_dirs or []:
-        # Path.glob は一覧を取得できなくても例外を出さず空を返すので、失敗を知るために
-        # 先に一度だけ一覧を取ってみる（列挙そのものは従来どおり glob で行い、結果を変えない）
+        # Path.glob は一覧を取得できなくても例外を出さず空を返すため、失敗を知らせられない。
+        # そこで開く・列挙する・閉じるを 1 回の os.scandir で行い、途中の失敗も拾う
+        # （存在しない場所は Notices.add が除外する）。抽出条件は以前の root.glob("*.plist") の
+        # 実際の動作に合わせる: 名前が ".plist" で終わるもの（大文字小文字を区別する）。
+        # ドットで始まる名前・フォルダ・リンク切れのシンボリックリンクも glob と同じく含める。
+        # 結果は集合 labels に入れるだけなので、列挙の順序には依存しない
         try:
-            with os.scandir(root):
-                pass
+            with os.scandir(root) as it:
+                entries = [root / entry.name for entry in it if entry.name.endswith(".plist")]
         except OSError as exc:
             _note(notices, root, exc)
-            continue
-        try:
-            entries = list(root.glob("*.plist"))
-        except OSError:
             continue
         for plist in entries:
             # 利用者の LaunchAgents にある機能しない設定は、参照元として数えない

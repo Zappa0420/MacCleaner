@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 from pathlib import Path
 
-from maccleaner import scanners
+from maccleaner import refs, scanners
 from maccleaner import cli as cli_module
 from maccleaner.cli import main
 from maccleaner.config import Settings
@@ -699,6 +699,63 @@ class NoticesTests(Base):
         self.assertEqual(notices.total, 250)
         self.assertEqual(notices.overflow, 50)
 
+    def test_watched_failure_after_limit_is_counted(self) -> None:
+        # 指定した場所の配下の失敗が、保持上限の後に初めて現れても数える
+        notices = scanners.Notices(watch=[Path("/Volumes/USB/")])
+        error = PermissionError(13, "Permission denied")
+        for n in range(scanners.MAX_NOTICES):
+            notices.add(f"/x/{n}", error)
+        self.assertEqual(notices.watched_total, 0)
+        notices.add("/Volumes/USB/photos/locked", error)
+        notices.add("/Volumes/USB/photos/locked", error)  # 上限の後の重複も 1 回だけ
+        self.assertEqual(len(notices.items), scanners.MAX_NOTICES)
+        self.assertEqual(notices.watched_total, 1)
+        notices.add("/Volumes/USB", error)  # 場所そのもの
+        self.assertEqual(notices.watched_total, 2)
+
+    def test_watch_does_not_match_name_prefix(self) -> None:
+        # /Volumes/USB は /Volumes/USB2 の配下ではない。末尾の区切りの有無にも左右されない
+        for root in ("/Volumes/USB", "/Volumes/USB/"):
+            with self.subTest(root=root):
+                notices = scanners.Notices(watch=[root])
+                error = PermissionError(13, "Permission denied")
+                notices.add("/Volumes/USB2/locked", error)
+                notices.add("/Volumes/USB2", error)
+                self.assertEqual((notices.total, notices.watched_total), (2, 0))
+                notices.add("/Volumes/USB/locked", error)
+                self.assertEqual(notices.watched_total, 1)
+
+    def test_launchd_listing_failure_is_noticed(self) -> None:
+        # 開けた後、列挙の途中で失敗した場合も知らせる（glob は黙って空を返していた）
+        agents = self.root / "SystemAgents"
+        agents.mkdir()
+        (agents / "com.example.agent.plist").write_bytes(plistlib.dumps({"Label": "com.example.Agent"}))
+        self.settings.launchd_dirs = [agents]
+        # 正常時はラベルとファイル名が得られ、何も知らせない
+        notices = scanners.Notices()
+        self.assertEqual(refs.launchd_labels(self.settings, notices), {"com.example.agent"})
+        self.assertEqual(notices.total, 0)
+        real = os.scandir
+
+        class Failing:
+            def __init__(self, path) -> None:
+                self.inner = real(path)
+
+            def __enter__(self):
+                def entries():
+                    raise PermissionError(13, "Permission denied", str(agents))
+                    yield  # 反復を始めた時点で失敗する生成器にする
+                return entries()
+
+            def __exit__(self, *exc) -> None:
+                self.inner.close()
+
+        notices = scanners.Notices()
+        with mock.patch.object(refs.os, "scandir", Failing):
+            labels = refs.launchd_labels(self.settings, notices)
+        self.assertEqual(labels, set())
+        self.assertEqual(notices.items, [{"path": str(agents), "message": "アクセスが許可されていません"}])
+
     def test_messages(self) -> None:
         notices = scanners.Notices()
         notices.add("/a", OSError(1, "Operation not permitted"))  # EPERM
@@ -1080,7 +1137,25 @@ class CliTests(Base):
         self.assertEqual(report["unreadable"],
                          [{"path": str(disk / "locked"), "message": "アクセスが許可されていません"}])
         self.assertEqual(report["unreadable_total"], 1)
+        self.assertEqual(report["unreadable_in_targets"], 1)
         self.assertTrue(Path(report["log"]).is_file())
+
+    def test_report_unreadable_in_targets_ignores_other_places(self) -> None:
+        # 指定した場所と無関係な場所だけが読めない場合は 0（名前が前方一致するだけの場所も無関係）
+        if os.geteuid() == 0:
+            self.skipTest("root ではアクセス許可の検査が効かない")
+        disk = self.root / "disk"
+        make_file(disk / "photos/.DS_Store", 1)
+        other = self.root / "disk2"
+        other.mkdir()
+        os.chmod(other, 0)
+        self.addCleanup(os.chmod, other, 0o755)
+        self.settings.launchd_dirs = [self.lib / "LaunchAgents", other]
+        code, out, _ = self.run_cli("scan", "--json", "--report", "--mac-files-in", str(disk))
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["unreadable_total"], 1)
+        self.assertEqual(report["unreadable_in_targets"], 0)
 
     def test_report_requires_json(self) -> None:
         with self.assertRaises(SystemExit):
@@ -1119,11 +1194,15 @@ class CliTests(Base):
         result = json.loads(out)
         self.assertEqual(result["moved"], 1)
         self.assertEqual(result["unreadable_total"], 1)
+        self.assertEqual(result["unreadable_in_targets"], 1)
         self.assertEqual(result["unreadable"][0]["path"], str(disk / "locked"))
         # 対象が 0 件で早く返す経路にも同じキーがある
         code, out = self.run_select([], "--yes")
         self.assertEqual(json.loads(out)["unreadable"], [])
         self.assertEqual(json.loads(out)["unreadable_total"], 0)
+        self.assertEqual(json.loads(out)["unreadable_in_targets"], 0)
+        code, out = self.run_select([], "--yes", "--mac-files-in", str(disk))
+        self.assertEqual(json.loads(out)["unreadable_in_targets"], 1)
 
     def test_logs_json_lists_newest_first(self) -> None:
         log_dir = self.settings.log_dir
