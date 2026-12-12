@@ -32,10 +32,19 @@ struct ContentView: View {
                 .help("一覧のまとめ方を切り替えます")
             }
             ToolbarItem {
-                Button { model.scan() } label: { Label("再スキャン", systemImage: "arrow.clockwise") }
-                    .disabled(model.busy != nil)
+                Button { model.showingSettings = true } label: { Label("スキャンの設定", systemImage: "gearshape") }
+                    .help("除外する場所と、Mac 特有のファイルを探す場所を指定します")
+            }
+            ToolbarItem {
+                Button { model.scan() } label: {
+                    Label(model.scanned ? "再スキャン" : "スキャン開始",
+                          systemImage: model.scanned ? "arrow.clockwise" : "play.fill")
+                }
+                .disabled(model.busy != nil)
+                .help(model.scanned ? "もう一度スキャンします" : "スキャンを始めます")
             }
         }
+        .sheet(isPresented: $model.showingSettings) { SettingsView(model: model) }
         .overlay {
             if let busy = model.busy {
                 ProgressView(busy)
@@ -72,7 +81,13 @@ struct ContentView: View {
         } message: {
             Text(model.alert ?? "")
         }
-        .task { model.scan() }
+        .task {
+            // 起動直後は自動でスキャンしない（利用者が設定を確かめてから始められるように）。
+            // 自己診断（MACCLEANER_SELFTEST）のときだけ、操作なしで始める
+            if ProcessInfo.processInfo.environment["MACCLEANER_SELFTEST"]?.isEmpty == false {
+                model.scan()
+            }
+        }
     }
 
     private var sidebar: some View {
@@ -98,10 +113,49 @@ struct ContentView: View {
     private var table: some View {
         OutlineTable(model: model)
             .overlay {
-                if model.busy == nil && model.nodes.isEmpty {
+                if model.busy == nil && !model.scanned {
+                    startPrompt
+                } else if model.busy == nil && model.nodes.isEmpty {
                     Text("不要ファイルは見つかりませんでした").foregroundStyle(.secondary)
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.optionsChangedSinceScan {
+                    HStack {
+                        Image(systemName: "info.circle")
+                        Text("設定を変更しました。再スキャンすると一覧に反映されます。")
+                        Spacer()
+                        Button("再スキャン") { model.scan() }.disabled(model.busy != nil)
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                }
+            }
+    }
+
+    /// まだスキャンしていないときの案内
+    private var startPrompt: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "sparkle.magnifyingglass")
+                .font(.system(size: 40))
+                .foregroundStyle(.secondary)
+            Text("スキャンはまだ実行していません")
+                .font(.title3)
+            Text("スキャンでは何も削除しません。見つかった項目を一覧で確かめてから、削除するものを選べます。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+            HStack {
+                Button("スキャンの設定…") { model.showingSettings = true }
+                Button("スキャン開始") { model.scan() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
     }
 
     private func color(for risk: Risk) -> Color {

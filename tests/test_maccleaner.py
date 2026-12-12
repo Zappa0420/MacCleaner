@@ -382,6 +382,121 @@ class ScanTests(Base):
         self.assertFalse(is_referenced("com.examples.app", known))
 
 
+APPLEDOUBLE = b"\x00\x05\x16\x07" + b"\x00" * 60
+
+
+class MacFilesTests(Base):
+    """利用者が指定した場所の Mac 特有のファイルと、除外の指定。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.disk = self.root / "disk"
+        self.store = make_file(self.disk / "photos/.DS_Store", 1)
+        self.double = make_file(self.disk / "photos/._a.jpg", 1, APPLEDOUBLE)
+        self.photo = make_file(self.disk / "photos/a.jpg", 1)
+        self.settings.mac_targets = [self.disk]
+
+    def found(self) -> set[str]:
+        return {str(i.path.relative_to(self.disk)) for i in scanners.scan(self.settings, ("macfiles",))}
+
+    def test_finds_ds_store_and_appledouble_only(self) -> None:
+        make_file(self.disk / "photos/._notes", 1, b"just a text file")  # 名前だけ似ている別のファイル
+        make_file(self.disk / "docs/readme.txt", 1)
+        self.assertEqual(self.found(), {"photos/.DS_Store", "photos/._a.jpg"})
+
+    def test_nothing_is_searched_without_targets(self) -> None:
+        self.settings.mac_targets = []
+        self.assertEqual(scanners.scan(self.settings), [])
+
+    def test_risk_levels(self) -> None:
+        risks = {i.path.name: i.risk for i in scanners.scan(self.settings, ("macfiles",))}
+        self.assertEqual(risks, {".DS_Store": scanners.RISK_SAFE, "._a.jpg": scanners.RISK_CAUTION})
+
+    def test_skips_bundles_repositories_and_links(self) -> None:
+        make_file(self.disk / "Tool.app/Contents/.DS_Store", 1)
+        make_file(self.disk / "repo/.git/.DS_Store", 1)
+        make_file(self.disk / ".Trashes/501/.DS_Store", 1)
+        outside = make_file(self.root / "elsewhere/.DS_Store", 1)
+        os.symlink(outside.parent, self.disk / "link")
+        self.assertEqual(self.found(), {"photos/.DS_Store", "photos/._a.jpg"})
+
+    def test_excluded_folder_is_not_searched(self) -> None:
+        make_file(self.disk / "work/.DS_Store", 1)
+        self.settings.excludes = [self.disk / "photos"]
+        self.assertEqual(self.found(), {"work/.DS_Store"})
+
+    def test_exclude_applies_to_other_categories(self) -> None:
+        make_file(self.lib / "Logs/keep/app.log", 30)
+        make_file(self.lib / "Logs/other/app.log", 30)
+        self.settings.excludes = [self.lib / "Logs/keep"]
+        found = self.paths(scanners.scan(self.settings, ("logs",)))
+        self.assertEqual(found, {"home/Library/Logs/other/app.log"})
+
+    def test_exclude_given_through_a_link_still_applies(self) -> None:
+        os.symlink(self.disk / "photos", self.root / "alias")
+        self.settings.excludes = [self.root / "alias"]
+        self.assertEqual(self.found(), set())
+
+    def test_mac_files_can_be_deleted_and_other_files_cannot(self) -> None:
+        results = delete_many([self.store, self.double, self.photo], self.settings)
+        self.assertEqual([r[1] for r in results], ["deleted", "deleted", None])
+        self.assertIn("許可された場所の外", results[2][2])
+        self.assertFalse(self.store.exists() or self.double.exists())
+        self.assertTrue(self.photo.exists())
+
+    def test_mac_files_can_be_moved_to_trash(self) -> None:
+        move_to_trash(self.store, self.settings, use_system_trash=False)
+        self.assertFalse(self.store.exists())
+        self.assertTrue((self.settings.trash_dir / ".DS_Store").exists())
+
+    def test_folder_with_mac_file_name_is_rejected(self) -> None:
+        # 名前が ._ で始まっていても、フォルダは扱わない（中身ごと消してしまうため）
+        inner = make_file(self.disk / "._bundle/data", 1)
+        results = delete_many([self.disk / "._bundle"], self.settings)
+        self.assertIn("通常のファイルではない", results[0][2])
+        with self.assertRaises(TrashError):
+            move_to_trash(self.disk / "._bundle", self.settings, use_system_trash=False)
+        self.assertTrue(inner.exists())
+
+    def test_mac_file_outside_targets_is_rejected(self) -> None:
+        outside = make_file(self.root / "elsewhere/.DS_Store", 1)
+        with self.assertRaises(TrashError):
+            ensure_allowed(outside, self.settings)
+        results = delete_many([outside], self.settings)
+        self.assertIsNone(results[0][1])
+        self.assertTrue(outside.exists())
+
+    def test_link_named_like_mac_file_is_not_followed(self) -> None:
+        os.symlink(self.photo, self.disk / "photos/._link")
+        results = delete_many([self.disk / "photos/._link"], self.settings)
+        self.assertIsNone(results[0][1])
+        self.assertTrue(self.photo.exists())
+
+    def run_main(self, *argv, answer: str = "y"):
+        out = io.StringIO()
+        code = main(list(argv), settings=self.settings, input_fn=lambda _prompt: answer, out=out,
+                    use_system_trash=False)
+        return code, out.getvalue()
+
+    def test_cli_cleans_mac_files_in_given_folder(self) -> None:
+        self.settings.mac_targets = []
+        code, out = self.run_main("clean", "-c", "macfiles", "--mac-files-in", str(self.disk))
+        self.assertEqual(code, 0)
+        self.assertIn("Mac 特有のファイル: 2 件", out)
+        self.assertFalse(self.store.exists() or self.double.exists())
+        self.assertTrue(self.photo.exists())
+
+    def test_cli_exclude_option(self) -> None:
+        self.settings.mac_targets = []
+        code, out = self.run_main("scan", "--json", "--mac-files-in", str(self.disk),
+                                  "--exclude", str(self.disk / "photos"))
+        self.assertEqual((code, json.loads(out)), (0, []))
+
+    def test_cli_rejects_missing_target(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_main("scan", "--mac-files-in", str(self.root / "nope"))
+
+
 class TrashTests(Base):
     def test_rejects_outside_allowed_roots(self) -> None:
         outside = make_file(self.home / "Documents/keep.txt", 90)

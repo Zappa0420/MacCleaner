@@ -247,6 +247,10 @@ public enum Owner {
             let name = (path as NSString).lastPathComponent
             let suffix = ".binarycookies"
             return name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
+        case "macfiles":
+            // .DS_Store は Finder が作るので Finder にまとめる。それ以外（._ で始まるファイル）は種類の名前でまとめる
+            return (path as NSString).lastPathComponent == ".DS_Store"
+                ? "com.apple.finder" : "付加情報の控え（._ ファイル）"
         default:
             return nil
         }

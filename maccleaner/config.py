@@ -13,7 +13,7 @@ from pathlib import Path
 # os.confstr の名前が Python に登録されていないため番号で引く（_CS_DARWIN_USER_TEMP_DIR）
 _CS_DARWIN_USER_TEMP_DIR = 65537
 
-CATEGORIES = ("logs", "temp", "caches", "orphans", "launchagents", "leftovers")
+CATEGORIES = ("logs", "temp", "caches", "orphans", "launchagents", "leftovers", "macfiles")
 
 CATEGORY_LABELS = {
     "logs": "ログファイル",
@@ -22,7 +22,13 @@ CATEGORY_LABELS = {
     "orphans": "参照されない設定ファイル",
     "launchagents": "機能しない自動起動の設定",
     "leftovers": "アプリの残りデータ",
+    "macfiles": "Mac 特有のファイル",
 }
+
+
+def is_mac_file_name(name: str) -> bool:
+    """Mac が自動で作る付随ファイルの名前か（.DS_Store と、._ で始まる AppleDouble ファイル）。"""
+    return name == ".DS_Store" or (name.startswith("._") and len(name) > 2)
 
 
 # アンインストール済みアプリのデータが残りやすい ~/Library 配下の場所。
@@ -53,6 +59,10 @@ class Settings:
     orphan_days: int = 30
     # Spotlight（mdfind）でバンドル ID を持つアプリを追加確認するか
     use_spotlight: bool = True
+    # Mac 特有のファイル（.DS_Store など）を探す場所。利用者が指定したフォルダやディスク。空なら探さない
+    mac_targets: list[Path] = field(default_factory=list)
+    # 検出から外す場所。これらと、その配下にある項目は一覧に出さない
+    excludes: list[Path] = field(default_factory=list)
     now: float = field(default_factory=time.time)
 
     def __post_init__(self) -> None:

@@ -35,6 +35,11 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key><string>ja</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSDesktopFolderUsageDescription</key><string>指定された場所から Mac 特有のファイルを探すために使います。</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>指定された場所から Mac 特有のファイルを探すために使います。</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>指定された場所から Mac 特有のファイルを探すために使います。</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>指定されたディスクから Mac 特有のファイルを探すために使います。</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>指定されたディスクから Mac 特有のファイルを探すために使います。</string>
 </dict>
 </plist>
 EOF

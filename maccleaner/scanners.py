@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import refs
-from .config import CATEGORIES, LEFTOVER_DIRS, Settings
+from .config import is_mac_file_name, CATEGORIES, LEFTOVER_DIRS, Settings
 
 _DAY = 86400
 
@@ -73,6 +73,14 @@ def assess(category: str, path: Path, age_days: int) -> tuple[str, str]:
     if category == "leftovers":
         return (RISK_UNKNOWN,
                 "アプリが見つからないデータです。書類や履歴など作り直せない内容を含む場合があります")
+    if category == "macfiles":
+        if path.name == ".DS_Store":
+            return (RISK_SAFE,
+                    "Finder がフォルダの表示設定（アイコンの位置や並び順）を覚えておくファイルです。"
+                    "消すと表示設定が既定に戻ります")
+        return (RISK_CAUTION,
+                "Mac 以外の形式のディスクで、タグ・アイコン・コメントなどの付加情報を保存するファイルです。"
+                "消すと、対になるファイルのそれらの情報が失われます")
     return RISK_UNKNOWN, ""
 
 
@@ -313,6 +321,98 @@ def scan_launchagents(settings: Settings) -> list[Item]:
     return items
 
 
+# AppleDouble 形式（._ で始まるファイル）の先頭 4 バイト
+_APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
+
+# Mac 特有のファイルを探すときに中へ入らないフォルダ。
+# システムが管理する場所と、中身を勝手に変えると壊れるまとまり（アプリやライブラリなど）
+_MAC_SKIP_NAMES = {".git", ".hg", ".svn", ".Trashes", ".Trash", ".Spotlight-V100", ".fseventsd",
+                   ".DocumentRevisions-V100", ".TemporaryItems", ".MobileBackups"}
+_MAC_SKIP_SUFFIXES = (".app", ".framework", ".bundle", ".plugin", ".kext", ".appex", ".xpc",
+                      ".photoslibrary", ".musiclibrary", ".tvlibrary", ".sparsebundle")
+
+
+def _is_appledouble(path: Path) -> bool:
+    """._ で始まるファイルが本当に AppleDouble 形式か、先頭のバイト列で確かめる。"""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) == _APPLEDOUBLE_MAGIC
+    except OSError:
+        return False
+
+
+def is_excluded(path: Path, settings: Settings) -> bool:
+    """path が、利用者が除外に指定した場所そのものか、その配下か。
+
+    書かれたとおりのパスと、リンクを解決したパスの両方で比べる。
+    """
+    if not settings.excludes:
+        return False
+    forms = {path, Path(os.path.realpath(path.parent)) / path.name}
+    for exclude in settings.excludes:
+        for base in {Path(exclude), Path(os.path.realpath(exclude))}:
+            for form in forms:
+                if form == base or base in form.parents:
+                    return True
+    return False
+
+
+def scan_macfiles(settings: Settings) -> list[Item]:
+    """利用者が指定した場所から、Mac が自動で作る付随ファイルを探す。
+
+    対象は .DS_Store と、._ で始まる AppleDouble 形式のファイルだけ。自分の所有物に限り、
+    リンクはたどらず、指定した場所と別のディスクには入らない。
+    """
+    uid = os.getuid()
+    found: dict[Path, Item] = {}
+    for target in settings.mac_targets:
+        target = Path(target)
+        try:
+            root_stat = os.stat(target)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(root_stat.st_mode):
+            continue
+        for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+            directory = Path(dirpath)
+            keep = []
+            for name in dirnames:
+                child = directory / name
+                if name in _MAC_SKIP_NAMES or name.endswith(_MAC_SKIP_SUFFIXES):
+                    continue
+                try:
+                    child_stat = os.lstat(child)
+                except OSError:
+                    continue
+                # 別のディスク（マウントされた場所）には入らない。消せない印の付いたフォルダも見ない
+                if child_stat.st_dev != root_stat.st_dev or is_undeletable(child_stat):
+                    continue
+                if is_excluded(child, settings):
+                    continue
+                keep.append(name)
+            dirnames[:] = keep
+            for name in filenames:
+                if not is_mac_file_name(name):
+                    continue
+                path = directory / name
+                if path in found:
+                    continue
+                try:
+                    st = os.lstat(path)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                    continue
+                if name == ".DS_Store":
+                    reason = "Finder の表示設定"
+                elif _is_appledouble(path):
+                    reason = "付加情報の控え（AppleDouble）"
+                else:
+                    continue  # 名前が ._ で始まるだけの別のファイル
+                found[path] = _make_item(settings, "macfiles", path, _disk_size(st), st.st_mtime, reason)
+    return sorted(found.values(), key=lambda i: str(i.path))
+
+
 _SCANNERS: dict[str, Callable[[Settings], list[Item]]] = {
     "logs": scan_logs,
     "temp": scan_temp,
@@ -320,6 +420,7 @@ _SCANNERS: dict[str, Callable[[Settings], list[Item]]] = {
     "orphans": scan_orphans,
     "launchagents": scan_launchagents,
     "leftovers": scan_leftovers,
+    "macfiles": scan_macfiles,
 }
 
 
@@ -330,7 +431,8 @@ def scan(settings: Settings, categories: tuple[str, ...] = CATEGORIES) -> list[I
     # 項目そのものか、それを入れているフォルダに消せない印があれば外す
     # （フォルダに「変更できない」印があると、中の項目は取り除けない）
     return [item for item in items
-            if not _has_undeletable_flag(item.path) and not _has_undeletable_flag(item.path.parent)]
+            if not _has_undeletable_flag(item.path) and not _has_undeletable_flag(item.path.parent)
+            and not is_excluded(item.path, settings)]
 
 
 def _has_undeletable_flag(path: Path) -> bool:
