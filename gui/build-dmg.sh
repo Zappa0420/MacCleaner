@@ -15,19 +15,28 @@ VERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$REPO_DIR/maccleaner/__init_
 sh "$GUI_DIR/build-app.sh"
 
 # 実行ファイルが対応する CPU の種類（arm64 など）をファイル名に入れる
-ARCH=$(lipo -archs "$APP/Contents/MacOS/MacCleaner" | tr ' ' '-')
+# （lipo の失敗で止まるよう、取得と整形を分ける）
+ARCHS=$(lipo -archs "$APP/Contents/MacOS/MacCleaner")
+ARCH=$(printf '%s' "$ARCHS" | tr ' ' '-')
+if [ -z "$ARCH" ]; then
+    echo "実行ファイルの CPU の種類を調べられませんでした。" >&2
+    exit 1
+fi
 DMG="$GUI_DIR/build/MacCleaner-$VERSION-$ARCH.dmg"
 
-# イメージに入れる内容を一時フォルダに並べる（終了時に一時フォルダごと消す）
+# イメージに入れる内容を一時フォルダに並べる（終了時に一時フォルダごと消す）。
+# 新しい DMG も、まず出力先と同じ場所の作業用フォルダに作る
 STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
+WORK=$(mktemp -d "$GUI_DIR/build/dmg-work.XXXXXX")
+trap 'rm -rf "$STAGE" "$WORK"' EXIT
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 
-# 以前の成果物を消すのは build/ 配下の決まった名前だけ
-rm -f "$DMG"
-hdiutil create -quiet -volname "MacCleaner $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO "$DMG"
-hdiutil verify -quiet "$DMG"
+# 作成と検証が済んでから、以前の DMG を置き換える（途中で失敗しても以前のものは残る）
+NEW="$WORK/$(basename "$DMG")"
+hdiutil create -quiet -volname "MacCleaner $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO "$NEW"
+hdiutil verify -quiet "$NEW"
+mv -f "$NEW" "$DMG"
 
 echo "作成しました: $DMG"
 echo "SHA-256: $(shasum -a 256 "$DMG" | cut -d' ' -f1)"
