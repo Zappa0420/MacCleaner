@@ -2,20 +2,23 @@
 date: 2026-12-12
 title: Command Line Tools だけの Mac でも GUI をビルドできるようにする
 branch: fix-build-without-xcode
-status: IMPLEMENTING
+status: CODE_REVIEWING
 review_cycles: 0
 max_review_cycles: 3
 related_files:
   - gui/Sources/MacCleanerApp/ContentView.swift
   - gui/Sources/MacCleanerApp/Model.swift
 related_memory: []
+pr_url: https://github.com/Zappa0420/MacCleaner/pull/7
+head_sha: 44ea4942885f29ad370dba5883d6f6621ab21284
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: IMPLEMENTING（レビューサイクル 0/3）
+- 状態: CODE_REVIEWING（レビューサイクル 0/3）
 - ブランチ: fix-build-without-xcode
-- 次のアクション: 実装と検証を進め、PRを作成する
+- PR: https://github.com/Zappa0420/MacCleaner/pull/7 / head: 44ea4942885f29ad370dba5883d6f6621ab21284
+- 次のアクション: レビュー結果を確認する
 <!-- HANDOFF:END -->
 
 # Command Line Tools だけでのビルド
