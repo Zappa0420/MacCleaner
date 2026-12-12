@@ -6,6 +6,7 @@ import io
 import json
 import os
 import plistlib
+import shutil
 import tempfile
 import time
 import unittest
@@ -13,6 +14,7 @@ from unittest import mock
 from pathlib import Path
 
 from maccleaner import scanners
+from maccleaner import cli as cli_module
 from maccleaner.cli import main
 from maccleaner.config import Settings
 from maccleaner.refs import is_referenced
@@ -504,6 +506,59 @@ class CliTests(Base):
         code = main(["clean", "--select-stdin", "--json", *extra], settings=self.settings,
                     out=out, use_system_trash=False, stdin=io.StringIO(json.dumps(paths)))
         return code, out.getvalue()
+
+    def test_cli_keeps_anchor_fixed_when_home_is_redirected_after_scan(self) -> None:
+        # main() を通した確認: スキャンの直後にホームが別の場所へのリンクに差し替えられても、
+        # スキャン前に確定した起点を消去まで使うので、差し替え先のファイルは消さない
+        other = self.root / "other-home"
+        real_scan = cli_module.scan
+        swapped = []
+
+        def scan_then_redirect(*args, **kwargs):
+            items = real_scan(*args, **kwargs)
+            if not swapped:
+                swapped.append(True)
+                shutil.copytree(self.home, other, symlinks=True)
+                os.rename(self.home, self.root / "home.moved")
+                os.symlink(other, self.home)
+            return items
+
+        with mock.patch("maccleaner.cli.scan", side_effect=scan_then_redirect):
+            code, out = self.run_select([str(self.old_log)], "--yes", "--permanent")
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertEqual((result["moved"], result["failed"]), (0, 1))
+        self.assertIn("消去できませんでした", result["errors"][0]["message"])
+        self.assertTrue((other / "Library/Logs/old.log").exists())
+        self.assertTrue((self.root / "home.moved/Library/Logs/old.log").exists())
+
+    def test_cli_rechecks_identity_right_before_deleting(self) -> None:
+        # main() を通した確認: 確認後の照合を終えてから消すまでの間に置き直された項目は消さない
+        real_delete = cli_module.delete_many
+
+        def swap_then_delete(paths, *args, **kwargs):
+            replacement = make_file(self.old_log.with_name("replacement.tmp"), 90, b"another old log")
+            os.replace(replacement, self.old_log)
+            return real_delete(paths, *args, **kwargs)
+
+        out = io.StringIO()
+        with mock.patch("maccleaner.cli.delete_many", side_effect=swap_then_delete):
+            code = main(["clean", "--permanent", "-c", "logs"], settings=self.settings,
+                        input_fn=lambda _prompt: "y", out=out, use_system_trash=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.old_log.read_bytes(), b"another old log")
+        errors = [r for r in self.logs() if r.get("event") == "error"]
+        self.assertTrue(any("置き換わっている" in r["message"] for r in errors))
+
+    def test_item_without_identity_is_not_deleted(self) -> None:
+        # 検出時に実体を調べられなかった項目は、照合できないので消さず、失敗として記録する
+        with mock.patch("maccleaner.cli._identity", return_value=None):
+            code, out = self.run_select([str(self.old_log)], "--yes", "--permanent")
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertEqual((result["moved"], result["failed"]), (0, 1))
+        self.assertIn("確認できなかった", result["errors"][0]["message"])
+        self.assertTrue(self.old_log.exists())
 
     def test_select_stdin_moves_only_selected(self) -> None:
         code, out = self.run_select([str(self.old_log)], "--yes")

@@ -227,6 +227,9 @@ def delete_many(paths: list[Path], settings: Settings,
     for path in paths:
         try:
             _check(path, settings)
+            if identities is not None and path not in identities:
+                # 照合を求められているのに控えがない（検出時に実体を調べられなかった）項目は消さない
+                raise TrashError(f"検出した時の状態を確認できなかったため、消去しませんでした: {path}")
             _delete(path, settings, anchors, (identities or {}).get(path))
         except TrashError as exc:
             results.append((path, None, str(exc)))

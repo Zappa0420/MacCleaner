@@ -2,9 +2,9 @@
 date: 2026-12-12
 title: ゴミ箱を経由せず今すぐ消去する機能を追加
 branch: feat-permanent-delete
-status: ESCALATED_TO_HUMAN
-review_cycles: 3
-max_review_cycles: 3
+status: IMPLEMENTING
+review_cycles: 4
+max_review_cycles: 4
 related_files:
   - maccleaner/trash.py
   - maccleaner/cli.py
@@ -23,11 +23,11 @@ open_should_fix: 2
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: ESCALATED_TO_HUMAN（レビューサイクル 3/3）
+- 状態: IMPLEMENTING（レビューサイクル 4/4）
 - ブランチ: feat-permanent-delete
 - PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: f100d3b
 - 未解決の指摘: blocker 0 / should-fix 2（詳細: tasks/reviews/20261212_085505_permanent-delete_cycle3_codex.md）
-- 次のアクション: ユーザーの判断を待つ
+- 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
 # 今すぐ消去する機能
@@ -125,3 +125,13 @@ GUI での移動・消去・キャンセルの操作確認は未実施（指摘 
 - 残り 1: 検出時に実体の控えを取れなかった項目（その瞬間に消えていた等）が、照合なしで消去に進む
 - 残り 2: 追加したテストが `delete_many()` を直接呼んでおり、`main()` からの受け渡しを確かめていない
 - 修正の上限（3 回）に達したため、自動の修正はここで止め、対応をユーザーの判断に委ねる
+
+## レビュー cycle 3 の対応（ユーザーの判断で上限を 1 回延長）
+
+ユーザーの指示: 2 件とも直し、Codex にもう 1 回確認してもらう。
+
+1. 控えを取れなかった項目は消さず、失敗として記録する。テストを追加
+2. `main()` を通すテストを 2 件追加（スキャン直後のホームの差し替え、照合後・消去前の置き直し）。
+   CLI が起点と控えを渡さないようにすると 3 件とも失敗することを確認した
+
+再確認: Python 50 件成功（3.13 と 3.9）。
