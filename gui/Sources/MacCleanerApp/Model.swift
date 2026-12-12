@@ -312,10 +312,12 @@ final class Model: ObservableObject {
     /// 表示中の一覧を作ったスキャンで探した場所の、ディスクの種類
     private var usedKinds: [String: VolumeKind] = [:]
 
-    /// スキャンする。selection を渡すと、今の選択ではなくその選択で行う
-    /// （削除後の表示し直しで、一覧を作ったときの選択を使うため）。
+    /// スキャンする。selection を渡すと、今の選択ではなくその条件で行う
+    /// （削除後の自動の再スキャンで、表示中の一覧と同じ場所だけを探すため）。
     func scan(selection: ScanOptions? = nil) {
         guard busy == nil else { return }
+        // 自動の再スキャンかどうか。利用者が始めたスキャンとは記録と知らせ方を変える
+        let isAutoRescan = selection != nil
         let requested = selection ?? options
         guard requested.hasAnythingToScan else {
             alert = "スキャンする場所が選ばれていません。"
@@ -333,10 +335,15 @@ final class Model: ObservableObject {
                     try Backend.scan(options: used).map { Row($0) }
                 }.value
                 scanned = true
-                scannedOptions = requested
+                // scannedOptions は利用者が選んだ内容と比べて「設定を変更しました」の帯を出すのに使う。
+                // 自動の再スキャンで書き換えると、選んだ内容との差が生じて帯が誤って出るため、
+                // 利用者が始めたスキャンのときだけ更新する
+                if !isAutoRescan { scannedOptions = requested }
                 usedOptions = used
                 usedKinds = kinds
-                if !missing.isEmpty {
+                // 自動の再スキャンでは知らせない。削除結果の alert を上書きしてしまううえ、
+                // 見つからない場所は削除結果のメッセージで既に知らせている
+                if !missing.isEmpty, !isAutoRescan {
                     alert = "次の場所が見つからないため、Mac 特有のファイルは探しませんでした:\n"
                         + missing.map { ScanOptions.display($0) }.joined(separator: "\n")
                 }
@@ -385,9 +392,10 @@ final class Model: ObservableObject {
             }
             busy = nil
             alert = message
-            // 移動後の状態を表示し直す。一覧を作ったときの選択で行う（その後に選択を変えていても、
-            // 利用者が選択画面で確かめていない場所を勝手に探さない）
-            scan(selection: scannedOptions)
+            // 移動後の状態を表示し直す。表示中の一覧を作ったときに実際に探した条件で行う
+            // （その後に選択を変えたりディスクをつなぎ直したりしていても、一覧に無かった場所を
+            // 勝手に探さない）。今は見つからない場所は scan の中で除く
+            scan(selection: usedOptions)
         }
     }
 }
