@@ -2,26 +2,26 @@
 date: 2026-12-12
 title: システムが守っていて消せない項目を検出から外す
 branch: fix-skip-protected-items
-status: CODE_REVIEWING
-review_cycles: 1
+status: IMPLEMENTING
+review_cycles: 2
 max_review_cycles: 3
 related_files:
   - maccleaner/scanners.py
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/9
 head_sha: 365170f
-review_artifact: tasks/reviews/20261212_124219_skip-protected-items_cycle0_codex.md
+review_artifact: tasks/reviews/20261212_124219_skip-protected-items_cycle1_codex.md
 open_blockers: 0
-open_should_fix: 2
+open_should_fix: 1
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: CODE_REVIEWING（レビューサイクル 1/3）
+- 状態: IMPLEMENTING（レビューサイクル 2/3）
 - ブランチ: fix-skip-protected-items
 - PR: https://github.com/Zappa0420/MacCleaner/pull/9 / head: 365170f
-- 未解決の指摘: blocker 0 / should-fix 2（詳細: tasks/reviews/20261212_124219_skip-protected-items_cycle0_codex.md）
-- 次のアクション: レビュー結果を確認する
+- 未解決の指摘: blocker 0 / should-fix 1（詳細: tasks/reviews/20261212_124219_skip-protected-items_cycle1_codex.md）
+- 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
 # 消せない項目の除外
@@ -63,3 +63,13 @@ open_should_fix: 2
    加えて、すべての種類で「項目を入れているフォルダ」の印も確認する。テストを追加
 
 再確認: Python 54 件成功（3.13 と 3.9）。
+
+## レビュー cycle 1 の対応（Codex、should-fix 1 件）
+
+成果物: `tasks/reviews/20261212_124219_skip-protected-items_cycle1_codex.md`
+
+- 指摘: 実際に印を付けるテストが `chflags` のない環境ではすべて飛ばされ、スキャンが判定を呼ばなくなっても気づけない
+- 対応: `os.lstat` の結果に印が付いているように見せるテストを追加（印の付いたファイル、印の付いた子を含むフォルダ、
+  印の付いたフォルダの中のログ）。判定を無効にするとこのテストが失敗することを確認した
+
+再確認: Python 55 件成功（3.13 と 3.9）。

@@ -128,6 +128,36 @@ class ScanTests(Base):
         self.assertFalse(scanners.is_undeletable(SimpleNamespace(st_flags=stat.UF_HIDDEN)))
         self.assertFalse(scanners.is_undeletable(SimpleNamespace()))  # st_flags がない環境
 
+    def test_flagged_items_are_skipped_without_real_flags(self) -> None:
+        # 実際に印を付けられない環境でも、各スキャンが印の判定を通ることを確かめる。
+        # os.lstat の結果に、指定したパスだけ「消せない」印が付いているように見せる
+        make_file(self.tmp / "flagged-file", 10)
+        make_file(self.tmp / "holder/inner", 10)
+        age_tree(self.tmp / "holder", 10)
+        make_file(self.tmp / "stale", 10)
+        make_file(self.lib / "Logs/locked/app.log", 30)
+        make_file(self.lib / "Logs/open/app.log", 30)
+        flagged = {str(self.tmp / "flagged-file"), str(self.tmp / "holder/inner"),
+                   str(self.lib / "Logs/locked")}
+        real_lstat = os.lstat
+
+        class Flagged:
+            """本物の結果に st_flags だけを足して見せる。"""
+            def __init__(self, result):
+                self._result = result
+                self.st_flags = stat.SF_NOUNLINK
+
+            def __getattr__(self, name):
+                return getattr(self._result, name)
+
+        def fake_lstat(path, *args, **kwargs):
+            result = real_lstat(path, *args, **kwargs)
+            return Flagged(result) if str(path) in flagged else result
+
+        with mock.patch("maccleaner.scanners.os.lstat", side_effect=fake_lstat):
+            found = self.paths(scanners.scan(self.settings, ("temp", "logs")))
+        self.assertEqual(found, {"T/stale", "home/Library/Logs/open/app.log"})
+
     @unittest.skipUnless(hasattr(os, "chflags"), "chflags がない環境")
     def test_logs_under_immutable_folder_are_skipped(self) -> None:
         # 変更できない印の付いたフォルダの中のログは取り除けないので、検出しない
