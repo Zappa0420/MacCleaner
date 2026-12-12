@@ -1,9 +1,13 @@
-"""ゴミ箱への移動。完全削除（unlink / rmtree）はこのツールでは行わない。"""
+"""ゴミ箱への移動と、利用者が明示的に選んだ場合の完全な消去。
+
+どちらも同じ検査（ensure_allowed）を通ったパスだけを対象にする。
+"""
 
 from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -22,14 +26,22 @@ def ensure_allowed(path: Path, settings: Settings) -> None:
     親ディレクトリのシンボリックリンクを解決したうえで比較し、リンク経由で
     許可範囲の外へ出ることを防ぐ。許可された場所そのものも移動させない。
     """
+    _resolve_under_root(path, settings)
+
+
+def _resolve_under_root(path: Path, settings: Settings) -> tuple[Path, tuple[str, ...]]:
+    """path を含む許可された場所（実体のパス）と、そこからの相対的な要素を返す。
+
+    どの許可された場所の配下でもなければ TrashError。
+    """
     if not path.is_absolute():
         raise TrashError(f"絶対パスではありません: {path}")
     real = Path(os.path.realpath(path.parent)) / path.name
     for root in settings.allowed_roots():
         real_root = Path(os.path.realpath(root))
         if real != real_root and real_root in real.parents:
-            return
-    raise TrashError(f"許可された場所の外にあるため移動しません: {path}")
+            return real_root, real.relative_to(real_root).parts
+    raise TrashError(f"許可された場所の外にあるため処理しません: {path}")
 
 
 def _unique_destination(trash_dir: Path, name: str) -> Path:
@@ -102,6 +114,128 @@ def move_many(paths: list[Path], settings: Settings,
             except TrashError as exc:
                 results[path] = (None, str(exc))
     return [(path, *results[path]) for path in paths]
+
+
+def resolve_anchors(settings: Settings) -> dict[Path, Path]:
+    """消去の起点（ホームと一時フォルダ）と、その実体パスの対応を返す。
+
+    スキャンの前に 1 回だけ呼び、その結果を消去まで使い回す。消去のたびに解決し直すと、
+    スキャンの後で起点のリンク先が変えられたときに、別の場所を起点にしてしまうため。
+    """
+    anchors = [settings.home]
+    if settings.tmp_dir is not None:
+        anchors.append(Path(settings.tmp_dir))
+    return {anchor: Path(os.path.realpath(anchor)) for anchor in anchors}
+
+
+def _locate(path: Path, settings: Settings,
+            anchors: dict[Path, Path]) -> tuple[Path, tuple[str, ...]]:
+    """消去のために、path を「起点の実体パス」と「起点からの要素の並び」に分ける。
+
+    起点はホームか一時フォルダ。起点だけはリンクを解決する（/var → /private/var のように
+    システムが用意したリンクがあるため）。起点より下、つまり ~/Library/Caches のような
+    許可された場所そのものは解決しない。許可された場所がリンクに差し替えられていた場合に、
+    リンク先を許可された場所として扱わないため。
+    """
+    if not path.is_absolute() or ".." in path.parts:
+        raise TrashError(f"絶対パスではありません: {path}")
+    for root in settings.allowed_roots():
+        for anchor, real_anchor in anchors.items():
+            if root != anchor and anchor not in root.parents:
+                continue
+            root_parts = root.relative_to(anchor).parts
+            # path は、起点を解決する前・後のどちらの書き方でも受け付ける
+            for base in (anchor, real_anchor):
+                lexical_root = base.joinpath(*root_parts)
+                if lexical_root in path.parents:
+                    return real_anchor, root_parts + path.relative_to(lexical_root).parts
+    raise TrashError(f"許可された場所の外にあるため処理しません: {path}")
+
+
+# ディレクトリだけを、シンボリックリンクをたどらずに開く
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _remove_tree(name: str, parent_fd: int) -> None:
+    """parent_fd のフォルダにあるフォルダ name を、中身ごと消す。リンクはたどらない。
+
+    shutil.rmtree の dir_fd 引数は Python 3.11 以降にしかないため、自前で行う。
+    階層ごとにフォルダを 1 つ開いたままにするので、極端に深い階層は開ける数の上限で
+    失敗する（その場合は消し残しをエラーとして報告する）。
+    """
+    fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    try:
+        for entry in os.listdir(fd):
+            if stat.S_ISDIR(os.stat(entry, dir_fd=fd, follow_symlinks=False).st_mode):
+                _remove_tree(entry, fd)
+            else:
+                os.unlink(entry, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
+def _delete(path: Path, settings: Settings, anchors: dict[Path, Path],
+            identity: tuple[int, int] | None) -> None:
+    """path を完全に消去する。シンボリックリンクはリンク自体だけを消し、先はたどらない。
+
+    検査してから消すまでの間に、途中のフォルダがリンクへ差し替えられると、パスの文字列で
+    消す方法では許可範囲の外を消してしまう。これを防ぐため、"/" を起点に
+    1 階層ずつ「リンクをたどらずに」開いていき、最後は開いたフォルダを基準に消す。
+    途中（許可された場所そのものや、その上位を含む）にリンクがあれば開けずに失敗する。
+
+    identity（確認した時点のデバイス番号と inode 番号）があれば、消す直前に、開いたフォルダを
+    基準に比べ直す。同じパスに別のものが置き直されていたら消さない。
+    """
+    real_anchor, parts = _locate(path, settings, anchors)
+    fd = -1
+    try:
+        # O_NOFOLLOW は最後の要素にしか効かないため、"/" から 1 要素ずつ開く
+        fd = os.open("/", _DIR_FLAGS)
+        for name in real_anchor.parts[1:] + parts[:-1]:
+            next_fd = os.open(name, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        name = parts[-1]
+        # follow_symlinks=False なので、ディレクトリを指すリンクはディレクトリとは判定されない
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if identity is not None and (info.st_dev, info.st_ino) != identity:
+            raise TrashError(f"確認した時と別のものに置き換わっているため、消去しませんでした: {path}")
+        if stat.S_ISDIR(info.st_mode):
+            _remove_tree(name, fd)
+        else:
+            os.unlink(name, dir_fd=fd)
+    except (OSError, NotImplementedError) as exc:
+        raise TrashError(f"消去できませんでした: {path} ({exc})") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def delete_many(paths: list[Path], settings: Settings,
+                anchors: dict[Path, Path] | None = None,
+                identities: dict[Path, tuple[int, int]] | None = None,
+                ) -> list[tuple[Path, str | None, str | None]]:
+    """paths を完全に消去し、(パス, 方法, エラー) を入力順に返す。元には戻せない。
+
+    ゴミ箱への移動と同じ検査を 1 件ずつ、消す直前に行う。途中で失敗した項目は
+    エラーとして返し、残りの項目の処理は続ける。
+    """
+    if anchors is None:
+        anchors = resolve_anchors(settings)
+    results: list[tuple[Path, str | None, str | None]] = []
+    for path in paths:
+        try:
+            _check(path, settings)
+            if identities is not None and path not in identities:
+                # 照合を求められているのに控えがない（検出時に実体を調べられなかった）項目は消さない
+                raise TrashError(f"検出した時の状態を確認できなかったため、消去しませんでした: {path}")
+            _delete(path, settings, anchors, (identities or {}).get(path))
+        except TrashError as exc:
+            results.append((path, None, str(exc)))
+        else:
+            results.append((path, "deleted", None))
+    return results
 
 
 def move_to_trash(path: Path, settings: Settings, use_system_trash: bool = True) -> str:

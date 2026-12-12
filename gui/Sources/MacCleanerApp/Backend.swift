@@ -114,10 +114,13 @@ struct Backend {
         return try JSONDecoder().decode([ScanItem].self, from: result.output)
     }
 
-    /// 選んだパスだけをゴミ箱へ移す。CLI 側で再スキャンし、検出されたものだけが対象になる。
-    static func clean(paths: [String]) throws -> CleanResult {
+    /// 選んだパスだけをゴミ箱へ移す。permanent が true なら、ゴミ箱へ移さず完全に消去する。
+    /// どちらの場合も CLI 側で再スキャンし、検出されたものだけが対象になる。
+    static func clean(paths: [String], permanent: Bool) throws -> CleanResult {
         let input = try JSONEncoder().encode(paths)
-        let result = try run(["clean", "--yes", "--select-stdin", "--json"], input: input)
+        var arguments = ["clean", "--yes", "--select-stdin", "--json"]
+        if permanent { arguments.append("--permanent") }
+        let result = try run(arguments, input: input)
         // 一部失敗は終了コード 1 で JSON が返る。JSON が読めないときだけ異常として扱う
         guard let decoded = try? JSONDecoder().decode(CleanResult.self, from: result.output) else {
             throw Failure(message: describe(result.error, status: result.status))

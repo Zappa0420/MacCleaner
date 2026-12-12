@@ -11,8 +11,8 @@ from typing import Callable, TextIO
 from . import __version__
 from .config import CATEGORIES, CATEGORY_LABELS, Settings
 from .runlog import RunLog
-from .scanners import RISK_LABELS, Item, scan
-from .trash import move_many
+from .scanners import RISK_LABELS, RISK_SAFE, Item, scan
+from .trash import delete_many, move_many, resolve_anchors
 
 _PREVIEW_ROWS = 10  # --all を付けないときにカテゴリごとに表示する件数
 
@@ -54,6 +54,8 @@ def _build_parser() -> argparse.ArgumentParser:
     add_common(p_clean)
     p_clean.add_argument("-y", "--yes", action="store_true",
                          help="確認を省略する（定期実行など自動化用）")
+    p_clean.add_argument("--permanent", action="store_true",
+                         help="ゴミ箱へ移さず、今すぐ完全に消去する（元に戻せません）")
     p_clean.add_argument("--select-stdin", action="store_true",
                          help="標準入力の JSON 配列にあるパスだけを対象にする（GUI 用。--yes が必要）")
     p_clean.add_argument("--json", action="store_true", help="結果を JSON で出力する")
@@ -108,6 +110,15 @@ def _read_selection(stdin: TextIO) -> set[str]:
     return set(data)
 
 
+def _identity(path: Path) -> tuple[int, int] | None:
+    """path の実体を見分ける値（デバイス番号と inode 番号）。調べられなければ None。"""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
 def main(argv: list[str] | None = None, settings: Settings | None = None,
          input_fn: Callable[[str], str] = input, out: TextIO | None = None,
          use_system_trash: bool = True, stdin: TextIO | None = None) -> int:
@@ -123,6 +134,11 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
     _apply_args(settings, args)
     categories = tuple(args.category) if args.category else CATEGORIES
 
+    if args.command == "clean" and args.permanent and args.yes and not args.select_stdin:
+        # 完全な消去は元に戻せないため、確認なしでの一括実行は受け付けない
+        # （--select-stdin は、GUI が画面で確認を取ったうえで項目を指定する経路）
+        raise SystemExit("--permanent と --yes は同時に指定できません。確認に答えて実行してください")
+
     selection: set[str] | None = None
     if args.command == "clean" and args.select_stdin:
         if not args.yes:
@@ -132,12 +148,16 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
 
     log = RunLog(settings, args.command)
     try:
+        # 消去の起点はスキャンの前に確定し、消去まで同じものを使う
+        anchors = resolve_anchors(settings)
         items = scan(settings, categories)
         skipped: list[str] = []
         if selection is not None:
             # 渡されたパスをそのまま信用せず、今回のスキャンでも検出されたものだけを対象にする
             skipped = sorted(selection - {str(i.path) for i in items})
             items = [i for i in items if str(i.path) in selection]
+        # 検出した時点の実体の控え。確認の後と、消去の直前に比べ直す
+        identities = {item.path: _identity(item.path) for item in items}
         log.write("scan", categories=list(categories), count=len(items),
                   total_size=sum(i.size for i in items))
         for item in items:
@@ -157,7 +177,8 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
 
         # ---- clean ----
         as_json = args.json
-        errors = [{"path": p, "message": "現在は削除対象として検出されないため、移動しませんでした"}
+        permanent = args.permanent
+        errors = [{"path": p, "message": "現在は削除対象として検出されないため、処理しませんでした"}
                   for p in skipped]
         for entry in errors:
             log.write("skipped", **entry)
@@ -166,6 +187,7 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
         if not items:
             if as_json:
                 json.dump({"moved": 0, "failed": len(errors), "size": 0, "errors": errors,
+                           "permanent": permanent,
                            "log": str(log.path) if log.path else None}, out, ensure_ascii=False)
                 print(file=out)
             return 1 if errors else 0
@@ -175,18 +197,41 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             return 1
         if not args.yes:
             try:
-                answer = input_fn(f"\n上記 {len(items)} 件をゴミ箱へ移動しますか？ [y/N]: ")
+                risky = sum(1 for i in items if i.risk != RISK_SAFE)
+                warning = f"「問題なし」以外の項目が {risky} 件含まれています。" if risky else ""
+                question = (f"\n上記 {len(items)} 件を完全に消去しますか？元に戻せません。{warning} [y/N]: "
+                            if permanent else
+                            f"\n上記 {len(items)} 件をゴミ箱へ移動しますか？ [y/N]: ")
+                answer = input_fn(question)
             except EOFError:
                 answer = ""
             if answer.strip().lower() not in ("y", "yes"):
                 log.write("cancelled")
                 print("中止しました。何も変更していません。", file=out)
                 return 0
+            # 確認を待っている間に状況が変わっていることがある（アプリがキャッシュを作り直すなど）。
+            # 答えを受けた時点でもう一度スキャンし、今も検出され、かつ確認した時と同じ実体
+            # （同じパスに別のファイルが置き直されていない）の項目だけを処理する
+            still_found = {str(i.path) for i in scan(settings, categories)
+                           if i.path in identities and identities[i.path] is not None
+                           and _identity(i.path) == identities[i.path]}
+            for item in items:
+                if str(item.path) not in still_found:
+                    entry = {"path": str(item.path),
+                             "message": "確認の間に状態が変わったため、処理しませんでした"}
+                    errors.append(entry)
+                    skipped.append(str(item.path))
+                    log.write("skipped", **entry)
+                    print(f"対象外: {item.path}（{entry['message']}）", file=sys.stderr)
+            items = [i for i in items if str(i.path) in still_found]
 
         moved = failed = freed = 0
         by_path = {item.path: item for item in items}
-        for path, method, error in move_many([i.path for i in items], settings,
-                                             use_system_trash):
+        paths = [i.path for i in items]
+        known = {path: ident for path, ident in identities.items() if ident is not None}
+        results = (delete_many(paths, settings, anchors, known) if permanent
+                   else move_many(paths, settings, use_system_trash))
+        for path, method, error in results:
             if error is not None:
                 failed += 1
                 log.write("error", path=str(path), message=error)
@@ -196,13 +241,18 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
                 continue
             moved += 1
             freed += by_path[path].size
-            log.write("trashed", method=method, **_item_record(by_path[path]))
+            log.write("deleted" if permanent else "trashed", method=method,
+                      **_item_record(by_path[path]))
         failed += len(skipped)
-        log.write("done", moved=moved, failed=failed, size=freed)
+        log.write("done", moved=moved, failed=failed, size=freed, permanent=permanent)
         if as_json:
+            # moved は処理できた件数（ゴミ箱への移動、または消去）
             json.dump({"moved": moved, "failed": failed, "size": freed, "errors": errors,
-                       "log": str(log.path)}, out, ensure_ascii=False)
+                       "permanent": permanent, "log": str(log.path)}, out, ensure_ascii=False)
             print(file=out)
+        elif permanent:
+            print(f"\n消去: {moved} 件 / {_format_size(freed)}（失敗 {failed} 件）。", file=out)
+            print(f"実行ログ: {log.path}", file=out)
         else:
             print(f"\nゴミ箱へ移動: {moved} 件 / {_format_size(freed)}"
                   f"（失敗 {failed} 件）。容量はゴミ箱を空にすると解放されます。", file=out)
