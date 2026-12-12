@@ -24,7 +24,7 @@ else
 fi
 
 # 2. 開発ツール。Xcode か Command Line Tools のどちらかがあればよい
-CLT_DIR=${MACCLEANER_CLT_DIR:-/Library/Developer/CommandLineTools}  # 環境変数は動作確認用
+CLT_DIR=${MACCLEANER_CLT_DIR:-/Library/Developer/CommandLineTools}  # 環境変数は分岐の動作確認用。存在の確認にだけ使う
 if developer_dir=$(xcode-select -p 2>/dev/null) && [ -d "$developer_dir" ]; then
     pass "開発ツール: $developer_dir"
 elif [ -x "$CLT_DIR/usr/bin/swift" ]; then
@@ -32,7 +32,8 @@ elif [ -x "$CLT_DIR/usr/bin/swift" ]; then
     # 選択先の変更は管理者権限が要るので、自動では行わず案内だけする
     fail "開発ツールの選択先が無効です（Command Line Tools は入っています）"
     echo "     次のコマンドで選択先を切り替えてから、もう一度このスクリプトを実行してください:"
-    echo "       sudo xcode-select --switch $CLT_DIR"
+    # 案内するコマンドは標準の場所に固定する（環境変数の値を貼り付け用のコマンドに混ぜない）
+    echo "       sudo xcode-select --switch /Library/Developer/CommandLineTools"
     exit 1
 else
     fail "開発ツール（Command Line Tools）が入っていません"
