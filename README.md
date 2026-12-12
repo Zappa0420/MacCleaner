@@ -13,6 +13,19 @@ sh gui/build-app.sh                 # gui/build/MacCleaner.app を作成（Xcode
 open gui/build/MacCleaner.app
 ```
 
+### 配布
+
+```sh
+sh gui/build-dmg.sh                 # gui/build/MacCleaner-<バージョン>-<CPU の種類>.dmg を作成
+```
+
+DMG を開き、`MacCleaner.app` を「アプリケーション」へドラッグして入れます。
+
+- 対応: macOS 14 以上。DMG は、ビルドした Mac と同じ CPU の種類（Apple シリコンなら `arm64`）専用です
+- 実行には Python 3.9 以上が必要です（Homebrew か Command Line Tools のもの）
+- アプリは開発元の証明（Developer ID の署名と公証）を受けていません。ダウンロードした Mac では初回の起動時に
+  警告が出るので、「システム設定」→「プライバシーとセキュリティ」の「このまま開く」で許可してください
+
 - 起動するとスキャンを行います（件数が多いと数十秒かかります）
 - 一覧はまとめて表示します。ツールバーでまとめ方を切り替えられます
   - **アプリ・機能別**: ログ・キャッシュ・設定を、所有するアプリ（バンドル ID やフォルダ名から推定）ごとにまとめます。
