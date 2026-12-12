@@ -63,7 +63,7 @@ python3 -m maccleaner clean --permanent
 | `--no-spotlight` | Spotlight によるアプリの追加確認を行わない |
 | `--all` | 検出した項目をすべて表示する（既定はカテゴリごとに上位 10 件） |
 | `--json` | 結果を JSON で出力する |
-| `--permanent` | `clean` で、ゴミ箱へ移さず完全に消去する（元に戻せません）。指定しなければゴミ箱へ移します |
+| `--permanent` | `clean` で、ゴミ箱へ移さず完全に消去する（元に戻せません）。指定しなければゴミ箱へ移します。確認を省く `--yes` とは併用できません |
 | `--select-stdin` | `clean` で、標準入力の JSON 配列にあるパスだけを対象にする（GUI 用。`--yes` が必要） |
 
 ## 検出するもの

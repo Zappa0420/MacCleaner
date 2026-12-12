@@ -2,8 +2,8 @@
 date: 2026-12-12
 title: ゴミ箱を経由せず今すぐ消去する機能を追加
 branch: feat-permanent-delete
-status: CODE_REVIEWING
-review_cycles: 0
+status: IMPLEMENTING
+review_cycles: 1
 max_review_cycles: 3
 related_files:
   - maccleaner/trash.py
@@ -15,15 +15,19 @@ related_files:
   - README.md
 related_memory: []
 pr_url: https://github.com/Zappa0420/MacCleaner/pull/5
-head_sha: 0df20ab952ce5348b8370e3d8ec786f5ec097a5d
+head_sha: c0f5328
+review_artifact: tasks/reviews/20261212_085505_permanent-delete_cycle0_codex.md
+open_blockers: 1
+open_should_fix: 3
 ---
 
 <!-- HANDOFF:BEGIN (auto-generated; do not edit) -->
 ## 引き継ぎ
-- 状態: CODE_REVIEWING（レビューサイクル 0/3）
+- 状態: IMPLEMENTING（レビューサイクル 1/3）
 - ブランチ: feat-permanent-delete
-- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: 0df20ab952ce5348b8370e3d8ec786f5ec097a5d
-- 次のアクション: レビュー結果を確認する
+- PR: https://github.com/Zappa0420/MacCleaner/pull/5 / head: c0f5328
+- 未解決の指摘: blocker 1 / should-fix 3（詳細: tasks/reviews/20261212_085505_permanent-delete_cycle0_codex.md）
+- 次のアクション: 実装と検証を進め、PRを作成する
 <!-- HANDOFF:END -->
 
 # 今すぐ消去する機能
@@ -70,3 +74,18 @@ head_sha: 0df20ab952ce5348b8370e3d8ec786f5ec097a5d
 - `swift test --package-path gui`: 13 件成功。ビルド成功、自己診断で起動と一覧表示を確認
 - 受け入れ条件 2（GUI の「今すぐ消去…」）は未チェック。ボタンと確認は実装したが、画面での操作は未確認。
   実機のホームに対する消去は実行していない（テストは擬似ホームのみ）
+
+## レビュー cycle 0 の対応（Codex、blocker 1 件・should-fix 3 件）
+
+成果物: `tasks/reviews/20261212_085505_permanent-delete_cycle0_codex.md`（送信範囲も同ファイルに記録）
+
+1. （blocker）検査と消去が別々にパスをたどるため、その間に途中のフォルダがリンクへ差し替えられると範囲外を消し得る →
+   許可された場所を起点に 1 階層ずつリンクをたどらずに開き、開いたフォルダを基準に消す。差し替えを再現するテストを追加
+2. CLI が確認待ちの前の検出結果で処理していた → 答えを受けた時点で再スキャンし、今も検出される項目だけを処理する
+   （ゴミ箱への移動にも適用）。テストを追加
+3. `--permanent --yes` で確認なしの完全消去ができた → 併用を拒否する（GUI が使う `--select-stdin` 経由は除く）。
+   完全消去の確認に「問題なし」以外の件数を表示する。テストを追加
+4. GUI の確認ボタンが移動・消去とも赤だった → 移動は通常のボタン、消去だけ赤にする
+
+再確認: Python 42 件・Swift 13 件成功、ビルド成功。
+GUI での移動・消去・キャンセルの操作確認は未実施（指摘 4 の後半）。画面を操作する手段がないため。

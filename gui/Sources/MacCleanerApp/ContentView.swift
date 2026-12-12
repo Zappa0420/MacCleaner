@@ -46,7 +46,8 @@ struct ContentView: View {
             "チェックした \(model.checked.count) 件（\(formatSize(model.checkedSize))）をゴミ箱へ移動しますか？",
             isPresented: $confirming
         ) {
-            Button("ゴミ箱へ移動", role: .destructive) { model.removeChecked(permanent: false) }
+            // 元に戻せる操作なので通常のボタンにし、元に戻せない「消去する」（赤）と見分けられるようにする
+            Button("ゴミ箱へ移動") { model.removeChecked(permanent: false) }
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text(model.checkedRiskyCount > 0

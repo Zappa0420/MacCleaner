@@ -368,6 +368,19 @@ class DeleteTests(Base):
         self.assertFalse(cache.exists())
         self.assertTrue(target.exists())
 
+    def test_folder_swapped_for_link_after_check_is_not_followed(self) -> None:
+        # 検査の後で途中のフォルダがリンクに差し替えられた状況を再現する:
+        # 検査結果（許可された場所と相対の要素）は正しいまま、実際の途中の要素がリンクになっている
+        target = make_file(self.home / "Documents/keep.txt", 90)
+        caches = Path(os.path.realpath(self.lib / "Caches"))
+        os.symlink(self.home / "Documents", caches / "swapped")
+        with mock.patch("maccleaner.trash._resolve_under_root",
+                        return_value=(caches, ("swapped", "keep.txt"))):
+            results = delete_many([caches / "swapped" / "keep.txt"], self.settings)
+        self.assertIsNone(results[0][1])
+        self.assertIn("消去できませんでした", results[0][2])
+        self.assertTrue(target.exists())
+
     def test_symlinked_parent_escape_is_rejected(self) -> None:
         target = make_file(self.home / "Documents/keep.txt", 90)
         os.symlink(self.home / "Documents", self.lib / "Caches/link")
@@ -475,6 +488,29 @@ class CliTests(Base):
         records = self.logs()
         self.assertEqual([r["event"] for r in records].count("deleted"), 2)
         self.assertTrue(records[-1]["permanent"])
+
+    def test_permanent_with_yes_is_rejected_without_selection(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_cli("clean", "--permanent", "--yes")
+        self.assertTrue(self.old_log.exists() and self.orphan.exists())
+
+    def test_permanent_prompt_shows_risky_count(self) -> None:
+        _code, _out, prompts = self.run_cli("clean", "--permanent", answer="n")
+        self.assertIn("「問題なし」以外の項目が 1 件", prompts[0])  # 設定ファイルが 1 件
+
+    def test_items_changed_while_waiting_for_confirmation_are_kept(self) -> None:
+        # 確認を待つ間にログが書き換えられた（新しくなった）場合、その項目は消さない
+        def answer_after_change(_prompt: str) -> str:
+            make_file(self.old_log, 0, b"rewritten while waiting")
+            return "y"
+
+        out = io.StringIO()
+        code = main(["clean", "--permanent"], settings=self.settings, input_fn=answer_after_change,
+                    out=out, use_system_trash=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.old_log.read_bytes(), b"rewritten while waiting")
+        self.assertFalse(self.orphan.exists())
+        self.assertIn("消去: 1 件", out.getvalue())
 
     def test_clean_permanent_declined_keeps_files(self) -> None:
         code, out, prompts = self.run_cli("clean", "--permanent", answer="")

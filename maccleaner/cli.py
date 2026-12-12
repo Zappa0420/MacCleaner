@@ -11,7 +11,7 @@ from typing import Callable, TextIO
 from . import __version__
 from .config import CATEGORIES, CATEGORY_LABELS, Settings
 from .runlog import RunLog
-from .scanners import RISK_LABELS, Item, scan
+from .scanners import RISK_LABELS, RISK_SAFE, Item, scan
 from .trash import delete_many, move_many
 
 _PREVIEW_ROWS = 10  # --all を付けないときにカテゴリごとに表示する件数
@@ -125,6 +125,11 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
     _apply_args(settings, args)
     categories = tuple(args.category) if args.category else CATEGORIES
 
+    if args.command == "clean" and args.permanent and args.yes and not args.select_stdin:
+        # 完全な消去は元に戻せないため、確認なしでの一括実行は受け付けない
+        # （--select-stdin は、GUI が画面で確認を取ったうえで項目を指定する経路）
+        raise SystemExit("--permanent と --yes は同時に指定できません。確認に答えて実行してください")
+
     selection: set[str] | None = None
     if args.command == "clean" and args.select_stdin:
         if not args.yes:
@@ -179,7 +184,9 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
             return 1
         if not args.yes:
             try:
-                question = (f"\n上記 {len(items)} 件を完全に消去しますか？元に戻せません [y/N]: "
+                risky = sum(1 for i in items if i.risk != RISK_SAFE)
+                warning = f"「問題なし」以外の項目が {risky} 件含まれています。" if risky else ""
+                question = (f"\n上記 {len(items)} 件を完全に消去しますか？元に戻せません。{warning} [y/N]: "
                             if permanent else
                             f"\n上記 {len(items)} 件をゴミ箱へ移動しますか？ [y/N]: ")
                 answer = input_fn(question)
@@ -189,6 +196,18 @@ def main(argv: list[str] | None = None, settings: Settings | None = None,
                 log.write("cancelled")
                 print("中止しました。何も変更していません。", file=out)
                 return 0
+            # 確認を待っている間に状況が変わっていることがある（アプリがキャッシュを作り直すなど）。
+            # 答えを受けた時点でもう一度スキャンし、今も検出される項目だけを処理する
+            still_found = {str(i.path) for i in scan(settings, categories)}
+            for item in items:
+                if str(item.path) not in still_found:
+                    entry = {"path": str(item.path),
+                             "message": "確認の間に状態が変わったため、処理しませんでした"}
+                    errors.append(entry)
+                    skipped.append(str(item.path))
+                    log.write("skipped", **entry)
+                    print(f"対象外: {item.path}（{entry['message']}）", file=sys.stderr)
+            items = [i for i in items if str(i.path) in still_found]
 
         moved = failed = freed = 0
         by_path = {item.path: item for item in items}

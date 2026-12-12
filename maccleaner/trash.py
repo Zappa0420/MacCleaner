@@ -26,14 +26,22 @@ def ensure_allowed(path: Path, settings: Settings) -> None:
     親ディレクトリのシンボリックリンクを解決したうえで比較し、リンク経由で
     許可範囲の外へ出ることを防ぐ。許可された場所そのものも移動させない。
     """
+    _resolve_under_root(path, settings)
+
+
+def _resolve_under_root(path: Path, settings: Settings) -> tuple[Path, tuple[str, ...]]:
+    """path を含む許可された場所（実体のパス）と、そこからの相対的な要素を返す。
+
+    どの許可された場所の配下でもなければ TrashError。
+    """
     if not path.is_absolute():
         raise TrashError(f"絶対パスではありません: {path}")
     real = Path(os.path.realpath(path.parent)) / path.name
     for root in settings.allowed_roots():
         real_root = Path(os.path.realpath(root))
         if real != real_root and real_root in real.parents:
-            return
-    raise TrashError(f"許可された場所の外にあるため移動しません: {path}")
+            return real_root, real.relative_to(real_root).parts
+    raise TrashError(f"許可された場所の外にあるため処理しません: {path}")
 
 
 def _unique_destination(trash_dir: Path, name: str) -> Path:
@@ -108,17 +116,38 @@ def move_many(paths: list[Path], settings: Settings,
     return [(path, *results[path]) for path in paths]
 
 
-def _delete(path: Path) -> None:
-    """path を完全に消去する。シンボリックリンクはリンク自体だけを消し、先はたどらない。"""
+# ディレクトリだけを、シンボリックリンクをたどらずに開く
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _delete(path: Path, settings: Settings) -> None:
+    """path を完全に消去する。シンボリックリンクはリンク自体だけを消し、先はたどらない。
+
+    検査してから消すまでの間に、途中のフォルダがリンクへ差し替えられると、パスの文字列で
+    消す方法では許可範囲の外を消してしまう。これを防ぐため、許可された場所を起点に
+    1 階層ずつ「リンクをたどらずに」開いていき、最後は開いたフォルダを基準に消す。
+    途中にリンクがあれば開けずに失敗する。
+    """
+    real_root, parts = _resolve_under_root(path, settings)
+    fd = -1
     try:
-        # lstat なので、ディレクトリを指すリンクはディレクトリとは判定されない
-        if stat.S_ISDIR(os.lstat(path).st_mode):
-            # rmtree は配下のリンクをたどらず、path 自体がリンクなら拒否する
-            shutil.rmtree(path)
+        fd = os.open(real_root, _DIR_FLAGS)
+        for name in parts[:-1]:
+            next_fd = os.open(name, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        name = parts[-1]
+        # follow_symlinks=False なので、ディレクトリを指すリンクはディレクトリとは判定されない
+        if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+            # rmtree は配下のリンクをたどらず、対象自体がリンクなら拒否する
+            shutil.rmtree(name, dir_fd=fd)
         else:
-            os.unlink(path)
-    except OSError as exc:
+            os.unlink(name, dir_fd=fd)
+    except (OSError, NotImplementedError) as exc:
         raise TrashError(f"消去できませんでした: {path} ({exc})") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def delete_many(paths: list[Path], settings: Settings) -> list[tuple[Path, str | None, str | None]]:
@@ -131,7 +160,7 @@ def delete_many(paths: list[Path], settings: Settings) -> list[tuple[Path, str |
     for path in paths:
         try:
             _check(path, settings)
-            _delete(path)
+            _delete(path, settings)
         except TrashError as exc:
             results.append((path, None, str(exc)))
         else:
