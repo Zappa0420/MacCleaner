@@ -16,6 +16,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/python/maccleaner"
 cp "$BIN" "$APP/Contents/MacOS/MacCleaner"
 cp "$REPO_DIR"/maccleaner/*.py "$APP/Contents/Resources/python/maccleaner/"
+# アイコン（図案を変えたときは gui/icon/build-icns.sh で作り直す）
+cp "$GUI_DIR/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -26,6 +28,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key><string>MacCleaner</string>
     <key>CFBundleIdentifier</key><string>local.maccleaner.app</string>
     <key>CFBundleExecutable</key><string>MacCleaner</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$VERSION</string>
