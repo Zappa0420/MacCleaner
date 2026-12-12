@@ -28,9 +28,33 @@ public enum UnreadableReport {
         lines += shown.map { "\(ScanOptions.display($0.path, home: home))（\($0.message)）" }
         if count > shown.count { lines.append("ほか \(count - shown.count) 件") }
         lines.append("")
-        lines.append("macOS の許可がない場合は、システム設定の「プライバシーとセキュリティ」>「ファイルとフォルダ」で"
-                     + " MacCleaner に許可してから、もう一度スキャンしてください。")
+        lines.append(footer)
         return lines.joined(separator: "\n")
+    }
+
+    /// 文面の最後に付ける案内
+    public static let footer = "macOS の許可がない場所は読めません。外付けディスクなどは、システム設定の"
+        + "「プライバシーとセキュリティ」>「ファイルとフォルダ」で MacCleaner に許可してから、もう一度スキャンしてください。"
+        + "~/Library/Cookies のように macOS が保護している場所は、「フルディスクアクセス」を許可しない限り読めません"
+        + "（許可しなくても、ほかの場所のスキャンには影響しません）。"
+
+    /// 読めなかった場所を alert で知らせるべきか。
+    /// 利用者が指定した「Mac 特有のファイルを探す場所」（targets）そのもの、またはその配下が
+    /// 読めなかったときだけ true。ホームのライブラリ内の保護フォルダ（~/Library/Cookies など）は
+    /// 毎回読めないため、それだけなら alert を出さず一覧上の帯だけで知らせる。
+    public static func needsAlert(_ unreadable: [Unreadable], targets: [String]) -> Bool {
+        // target 末尾の "/" を取り除いて比べる（"/" だけの target は全体を指すので "" になり、
+        // 下の prefix "/" で全パスに一致する）。空文字の target は無視する
+        let normalized = targets.compactMap { target -> String? in
+            guard !target.isEmpty else { return nil }
+            var trimmed = Substring(target)
+            while trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+            return String(trimmed)
+        }
+        return unreadable.contains { item in
+            // "/Volumes/USB" が "/Volumes/USB2/..." に一致しないよう、そのものか "target/" で始まるかで判定する
+            normalized.contains { item.path == $0 || item.path.hasPrefix($0 + "/") }
+        }
     }
 }
 
@@ -240,13 +264,17 @@ public struct RunLogSection: Equatable, Sendable, Identifiable {
 
     public var kind: Kind
     public var title: String
-    /// その節の総数（上限を超えて保持しなかった分を含む）
+    /// その節の総数（上限を超えて保持しなかった分と、件数だけ記録された分を含む）
     public var total: Int
     public var rows: [Row]
+    /// 件数だけが記録され、場所はログのファイルにも無い分（unreadable_more 由来。
+    /// 読めなかった場所の節だけで 0 以外になる）
+    public var countOnlyCount: Int = 0
 
     public var id: String { kind.rawValue }
-    /// 保持せず件数だけ示す分
-    public var hiddenCount: Int { max(0, total - rows.count) }
+    /// ログのファイルには記録されているが、表示上限を超えて画面では省いた分。
+    /// 総数から、表示した行と件数だけの分を除いた残り
+    public var hiddenCount: Int { max(0, total - rows.count - countOnlyCount) }
 }
 
 extension RunLogDetail {
@@ -262,17 +290,21 @@ extension RunLogDetail {
             result.append(.init(kind: .removed, title: permanent ? "消去した項目" : "ゴミ箱へ移動した項目",
                                 total: max(removedTotal, removed.count), rows: rows))
         }
-        func entries(_ kind: RunLogSection.Kind, _ title: String, _ list: [Entry], _ total: Int) {
-            guard !list.isEmpty || total > 0 else { return }
+        // lineTotal: ログのファイルに行として記録された数。countOnly: 件数だけ記録された数
+        func entries(_ kind: RunLogSection.Kind, _ title: String, _ list: [Entry],
+                     _ lineTotal: Int, countOnly: Int = 0) {
+            guard !list.isEmpty || lineTotal > 0 || countOnly > 0 else { return }
             let rows = list.enumerated().map { index, entry in
                 RunLogSection.Row(id: "\(kind.rawValue)-\(index)", path: entry.path,
                                   message: entry.message.isEmpty ? nil : entry.message, size: nil)
             }
-            result.append(.init(kind: kind, title: title, total: max(total, list.count), rows: rows))
+            result.append(.init(kind: kind, title: title, total: max(lineTotal, list.count) + countOnly,
+                                rows: rows, countOnlyCount: countOnly))
         }
         entries(.errors, "処理できなかった項目", errors, errorsTotal)
         entries(.skipped, "対象外にした項目", skipped, skippedTotal)
-        entries(.unreadable, "読めなかった場所", unreadable, unreadableTotal)
+        // unreadable_more の分は場所がログのファイルにも無いので、hidden と分けて数える
+        entries(.unreadable, "読めなかった場所", unreadable, unreadableLines, countOnly: unreadableMore)
         return result
     }
 }

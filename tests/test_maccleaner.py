@@ -629,6 +629,64 @@ class NoticesTests(Base):
         self.lock(self.locked)
         self.assertEqual([i.path for i in scanners.scan(self.settings, ("macfiles",))], [self.store])
 
+    def ordered_scandir(self, reverse: bool):
+        """os.scandir を、名前順（reverse なら逆順）に項目を返すものに差し替える。
+
+        tree_stats の結果が、ファイルシステムの列挙順序に左右されないことを確かめるため。
+        """
+        real = os.scandir
+
+        class Ordered:
+            def __init__(self, path) -> None:
+                with real(path) as it:  # 一覧を取得できない場合は本物と同じ例外を出す
+                    self.entries = sorted(it, key=lambda e: e.name, reverse=reverse)
+
+            def __enter__(self):
+                return iter(self.entries)
+
+            def __exit__(self, *exc) -> None:
+                return None
+
+        return mock.patch.object(scanners.os, "scandir", Ordered)
+
+    def test_unreadable_folder_after_special_file_is_noticed(self) -> None:
+        # 特殊ファイル（FIFO）で候補から外れることが決まった後も、
+        # 同じツリーの権限のないサブフォルダは「読めなかった場所」に入る
+        cache = self.lib / "Caches/com.example.mixed"
+        make_file(cache / "data", 60)
+        os.mkfifo(cache / "pipe")
+        locked = cache / "sub"
+        make_file(locked / "data", 60)
+        age_tree(cache, 60)
+        self.lock(locked)
+        # "pipe" と "sub" のどちらが先に列挙されても同じ結果になること
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse), self.ordered_scandir(reverse):
+                notices = scanners.Notices()
+                items = scanners.scan(self.settings, ("caches",), notices=notices)
+                self.assertEqual(items, [])
+                self.assertEqual([n["path"] for n in notices.items], [str(locked)])
+                # notices を渡さない場合も、候補にならないことは変わらない
+                self.assertIsNone(scanners.tree_stats(cache))
+
+    def test_unreadable_app_folder_is_noticed(self) -> None:
+        # アプリを探す場所が読めないと「参照元なし」と誤判定し得るので知らせる。存在しない場所は知らせない
+        locked_apps = self.root / "LockedApps"
+        locked_apps.mkdir()
+        locked_agents = self.root / "LockedAgents"
+        locked_agents.mkdir()
+        self.settings.app_dirs = [self.apps, locked_apps, self.root / "no-such-apps"]
+        self.settings.launchd_dirs = [self.lib / "LaunchAgents", locked_agents,
+                                      self.root / "no-such-agents"]
+        self.add_app("Visible", "com.example.visible")
+        self.lock(locked_apps)
+        self.lock(locked_agents)
+        notices = scanners.Notices()
+        scanners.scan(self.settings, ("orphans", "leftovers"), notices=notices)
+        self.assertEqual(sorted(n["path"] for n in notices.items),
+                         sorted([str(locked_apps), str(locked_agents)]))
+        self.assertEqual(notices.total, 2)  # orphans と leftovers で 2 回調べても 1 回だけ数える
+
     def test_limit_and_total(self) -> None:
         notices = scanners.Notices()
         error = PermissionError(13, "Permission denied")
@@ -1122,6 +1180,19 @@ class CliTests(Base):
         self.assertTrue(link.is_symlink() and ancient_target.exists())
         self.assertTrue(log.path.exists())
         self.assertEqual([entry.path for entry in list_logs(log_dir) if entry.path == log.path], [log.path])
+
+    def test_log_name_with_trailing_newline_is_ignored(self) -> None:
+        # 末尾に改行が付いた名前は RunLog のログではない。期限を過ぎていても消さず、一覧にも出さない
+        log_dir = self.settings.log_dir
+        log_dir.mkdir(parents=True)
+        odd = log_dir / "20200101_000000_scan_1.jsonl\n"
+        odd.write_text("{}\n")
+        log = RunLog(self.settings, "scan")
+        log.close()
+        self.assertTrue(odd.exists())
+        self.assertEqual([entry.path for entry in list_logs(log_dir)], [log.path])
+        _code, out, _ = self.run_cli("logs", "--json")
+        self.assertNotIn(odd.name, [f["name"] for f in json.loads(out)["files"]])
 
     def test_rejects_non_positive_days(self) -> None:
         with self.assertRaises(SystemExit):

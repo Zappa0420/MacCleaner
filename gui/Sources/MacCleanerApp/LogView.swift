@@ -92,6 +92,12 @@ struct LogView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    // 件数だけ記録された分は、ログのファイルを見ても場所が分からない
+                    if section.countOnlyCount > 0 {
+                        Text("ほか \(section.countOnlyCount) 件は件数だけを記録しています（場所は記録されていません）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("\(section.title)（\(section.total) 件）")
                 }

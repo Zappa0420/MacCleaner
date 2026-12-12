@@ -12,8 +12,14 @@ import os
 import plistlib
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .config import Settings
+
+if TYPE_CHECKING:
+    # 型注釈のためだけに読む。実行時に scanners を import すると、scanners が refs を
+    # import しているため循環する（notices は add を持つものとして使うだけ）
+    from .scanners import Notices
 
 # *.app を探すときに下る深さ（/Applications/Vendor/Tool.app や Utilities を拾うため）
 _APP_SEARCH_DEPTH = 2
@@ -28,22 +34,33 @@ def _read_plist(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _iter_apps(root: Path, depth: int):
+def _note(notices: Notices | None, path: Path, error: OSError) -> None:
+    """フォルダの一覧を取得できなかったことを notices に知らせる。
+
+    アプリや launchd の置き場が読めないと、そこにある参照元を見落とし「参照元なし」と
+    判定する方向に働く。利用者が気づけるよう記録する（存在しない場所は Notices.add が除く）。
+    """
+    if notices is not None:
+        notices.add(path, error)
+
+
+def _iter_apps(root: Path, depth: int, notices: Notices | None = None):
     try:
         entries = list(root.iterdir())
-    except OSError:
+    except OSError as exc:
+        _note(notices, root, exc)
         return
     for entry in entries:
         if entry.name.endswith(".app"):
             yield entry
         elif depth > 0 and entry.is_dir() and not entry.is_symlink():
-            yield from _iter_apps(entry, depth - 1)
+            yield from _iter_apps(entry, depth - 1, notices)
 
 
-def installed_bundle_ids(settings: Settings) -> set[str]:
+def installed_bundle_ids(settings: Settings, notices: Notices | None = None) -> set[str]:
     ids: set[str] = set()
     for root in settings.app_dirs or []:
-        for app in _iter_apps(root, _APP_SEARCH_DEPTH):
+        for app in _iter_apps(root, _APP_SEARCH_DEPTH, notices):
             bundle_id = _read_plist(app / "Contents/Info.plist").get("CFBundleIdentifier")
             if isinstance(bundle_id, str) and bundle_id:
                 ids.add(bundle_id.lower())
@@ -87,10 +104,18 @@ def is_broken_agent(plist_path: Path) -> bool:
     return False
 
 
-def launchd_labels(settings: Settings) -> set[str]:
+def launchd_labels(settings: Settings, notices: Notices | None = None) -> set[str]:
     labels: set[str] = set()
     user_agents = settings.library / "LaunchAgents"
     for root in settings.launchd_dirs or []:
+        # Path.glob は一覧を取得できなくても例外を出さず空を返すので、失敗を知るために
+        # 先に一度だけ一覧を取ってみる（列挙そのものは従来どおり glob で行い、結果を変えない）
+        try:
+            with os.scandir(root):
+                pass
+        except OSError as exc:
+            _note(notices, root, exc)
+            continue
         try:
             entries = list(root.glob("*.plist"))
         except OSError:

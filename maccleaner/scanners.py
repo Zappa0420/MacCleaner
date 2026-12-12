@@ -30,8 +30,9 @@ _PROTECTED_NAMES = {
     "familycircled",
     "askpermissiond",
 }
-# 逆ドメイン形式（com.example.app のように 3 要素以上）の名前だけをバンドル ID として扱う
-_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+){2,}$")
+# 逆ドメイン形式（com.example.app のように 3 要素以上）の名前だけをバンドル ID として扱う。
+# 照合は fullmatch で行う（match と末尾の「$」では、末尾に改行が付いた名前にも一致するため）
+_BUNDLE_ID_RE = re.compile(r"[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+){2,}")
 
 # 読めなかった場所として保持する最大件数。外付けディスクなどで大量に出ても、出力とログが膨らまないようにする
 MAX_NOTICES = 200
@@ -197,13 +198,20 @@ def tree_stats(path: Path, notices: Notices | None = None) -> tuple[int, float] 
     except OSError as exc:
         _note(notices, path, exc)
         return None
+    unusable = False
     for child in children:
         sub = tree_stats(child, notices)
         if sub is None:
-            return None
+            if notices is None:
+                return None  # 記録先がなければ、結果（候補にしない）が決まった時点で抜ける
+            # 候補から外すことはここで決まるが、後ろに読めないフォルダがあると
+            # 列挙の順序しだいで「読めなかった場所」に出なくなる。notices がある場合は
+            # 残りも同じ規則（この関数の再帰）で最後まで調べ、記録を漏らさない
+            unusable = True
+            continue
         total += sub[0]
         newest = max(newest, sub[1])
-    return total, newest
+    return None if unusable else (total, newest)
 
 
 def _children(directory: Path, notices: Notices | None = None) -> list[Path]:
@@ -284,9 +292,10 @@ def scan_caches(settings: Settings, notices: Notices | None = None) -> list[Item
                            settings.cache_days, False, notices)
 
 
-# ByHost の設定名の末尾に付く、この Mac を表す識別子（UUID、または 12 桁の 16 進数）
+# ByHost の設定名の末尾に付く、この Mac を表す識別子（UUID、または 12 桁の 16 進数）。
+# 末尾は「\Z」で示す（「$」は末尾の改行の手前にも一致するため）
 _HOST_SUFFIX_RE = re.compile(
-    r"\.([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{12})$")
+    r"\.([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{12})\Z")
 
 
 def _orphan_candidates(settings: Settings, notices: Notices | None = None) -> list[tuple[Path, str]]:
@@ -336,11 +345,12 @@ def _scan_unreferenced(settings: Settings, category: str, candidates: list[tuple
     """
     if spotlight is None:
         spotlight = refs.spotlight_has_app if settings.use_spotlight else (lambda _id: False)
-    known = refs.installed_bundle_ids(settings) | refs.launchd_labels(settings)
+    # アプリや launchd の置き場が読めないと「参照元なし」と判定する方向に働くので、notices に知らせる
+    known = refs.installed_bundle_ids(settings, notices) | refs.launchd_labels(settings, notices)
     cutoff = settings.now - settings.orphan_days * _DAY
     items: list[Item] = []
     for path, bundle_id in candidates:
-        if _is_protected(bundle_id) or not _BUNDLE_ID_RE.match(bundle_id):
+        if _is_protected(bundle_id) or not _BUNDLE_ID_RE.fullmatch(bundle_id):
             continue
         if refs.is_referenced(bundle_id, known):
             continue

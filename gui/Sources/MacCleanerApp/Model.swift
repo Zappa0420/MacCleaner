@@ -371,7 +371,13 @@ final class Model: ObservableObject {
                         notices.append("次の場所が見つからないため、Mac 特有のファイルは探しませんでした:\n"
                             + missing.map { ScanOptions.display($0) }.joined(separator: "\n"))
                     }
-                    if let message = unreadableMessage { notices.append(message) }
+                    // 読めなかった場所は、利用者が指定した探す場所（またはその配下）が含まれるときだけ
+                    // alert に出す。macOS が保護しているフォルダ（~/Library/Cookies など）だけなら
+                    // 毎回同じ警告になるため、一覧の上の帯（「詳細…」付き）だけで知らせる
+                    if UnreadableReport.needsAlert(report.unreadable, targets: used.enabledTargets),
+                       let message = unreadableMessage {
+                        notices.append(message)
+                    }
                     if !notices.isEmpty { alert = notices.joined(separator: "\n\n") }
                 }
                 rows = loaded

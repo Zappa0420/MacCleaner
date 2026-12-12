@@ -155,9 +155,37 @@ final class RunLogTests: XCTestCase {
         XCTAssertEqual(detail.sections.map(\.kind), [.skipped, .unreadable])
         XCTAssertEqual(detail.sections[0].rows.count, limit)
         XCTAssertEqual(detail.sections[0].hiddenCount, 3)
-        // 件数だけ記録された読めなかった場所も節として示す
+        XCTAssertEqual(detail.sections[0].countOnlyCount, 0)
+        XCTAssertEqual(detail.sections[0].total, limit + 3)
+        // 件数だけ記録された読めなかった場所も節として示す（ファイルにも場所は無いので hidden ではない）
         XCTAssertEqual(detail.sections[1].rows, [])
-        XCTAssertEqual(detail.sections[1].hiddenCount, 2)
+        XCTAssertEqual(detail.sections[1].hiddenCount, 0)
+        XCTAssertEqual(detail.sections[1].countOnlyCount, 2)
+        XCTAssertEqual(detail.sections[1].total, 2)
+    }
+
+    /// 読めなかった場所の行と unreadable_more が両方あると、行は画面に出し、
+    /// unreadable_more の分は「件数だけ」として hidden と分ける
+    func testSectionsUnreadableLinesAndCountOnly() {
+        let detail = RunLogDetail.parse(lines:
+            (0..<3).map { line("unreadable", #""path": "/u\#($0)", "message": "m""#) }
+            + [line("unreadable_more", #""count": 5"#)])
+        let sections = detail.sections
+        XCTAssertEqual(sections.map(\.kind), [.unreadable])
+        XCTAssertEqual(sections[0].rows.count, 3)
+        XCTAssertEqual(sections[0].hiddenCount, 0)
+        XCTAssertEqual(sections[0].countOnlyCount, 5)
+        XCTAssertEqual(sections[0].total, 8)
+    }
+
+    /// unreadable_more だけのとき、節は行を持たず件数だけの分だけを示す
+    func testSectionsUnreadableCountOnlyWithoutLines() {
+        let sections = RunLogDetail.parse(lines: [line("unreadable_more", #""count": 7"#)]).sections
+        XCTAssertEqual(sections.map(\.kind), [.unreadable])
+        XCTAssertEqual(sections[0].rows, [])
+        XCTAssertEqual(sections[0].hiddenCount, 0)
+        XCTAssertEqual(sections[0].countOnlyCount, 7)
+        XCTAssertEqual(sections[0].total, 7)
     }
 
     // MARK: - ファイルを行ごとに読む
@@ -202,8 +230,50 @@ final class RunLogTests: XCTestCase {
     // MARK: - 読めなかった場所の知らせ
 
     private let home = "/Users/me"
-    private let footer = "macOS の許可がない場合は、システム設定の「プライバシーとセキュリティ」>「ファイルとフォルダ」で"
-        + " MacCleaner に許可してから、もう一度スキャンしてください。"
+    // 期待値は定数を参照せず文面そのものを書く（文面の変更をテストで検知するため）
+    private let footer = "macOS の許可がない場所は読めません。外付けディスクなどは、システム設定の「プライバシーとセキュリティ」>"
+        + "「ファイルとフォルダ」で MacCleaner に許可してから、もう一度スキャンしてください。"
+        + "~/Library/Cookies のように macOS が保護している場所は、「フルディスクアクセス」を許可しない限り読めません"
+        + "（許可しなくても、ほかの場所のスキャンには影響しません）。"
+
+    // MARK: - 読めなかった場所を alert で知らせるか
+
+    private func unreadable(_ paths: String...) -> [Unreadable] {
+        paths.map { Unreadable(path: $0, message: "Operation not permitted") }
+    }
+
+    func testNeedsAlertWhenTargetItselfIsUnreadable() {
+        XCTAssertTrue(UnreadableReport.needsAlert(unreadable("/Volumes/USB"), targets: ["/Volumes/USB"]))
+    }
+
+    func testNeedsAlertWhenUnderTarget() {
+        XCTAssertTrue(UnreadableReport.needsAlert(unreadable("/Users/me/Library/Cookies", "/Volumes/USB/a/b"),
+                                                  targets: ["/Volumes/USB"]))
+    }
+
+    func testNoAlertForUnrelatedProtectedFolder() {
+        // ~/Library/Cookies 相当（探す場所の外）しか無ければ alert は出さない
+        XCTAssertFalse(UnreadableReport.needsAlert(unreadable("/Users/me/Library/Cookies"),
+                                                   targets: ["/Volumes/USB", "/Users/me/Desktop"]))
+    }
+
+    func testNoAlertForPrefixOnlyMatch() {
+        // /Volumes/USB は /Volumes/USB2 の中身に一致しない
+        XCTAssertFalse(UnreadableReport.needsAlert(unreadable("/Volumes/USB2", "/Volumes/USB2/x"),
+                                                   targets: ["/Volumes/USB"]))
+    }
+
+    func testNoAlertWithoutTargets() {
+        XCTAssertFalse(UnreadableReport.needsAlert(unreadable("/Volumes/USB/x"), targets: []))
+        XCTAssertFalse(UnreadableReport.needsAlert(unreadable("/Volumes/USB/x"), targets: [""]))
+        XCTAssertFalse(UnreadableReport.needsAlert([], targets: ["/Volumes/USB"]))
+    }
+
+    func testNeedsAlertWithTrailingSlashTarget() {
+        XCTAssertTrue(UnreadableReport.needsAlert(unreadable("/Volumes/USB"), targets: ["/Volumes/USB/"]))
+        XCTAssertTrue(UnreadableReport.needsAlert(unreadable("/Volumes/USB/x"), targets: ["/Volumes/USB/"]))
+        XCTAssertFalse(UnreadableReport.needsAlert(unreadable("/Volumes/USB2/x"), targets: ["/Volumes/USB/"]))
+    }
 
     func testUnreadableMessageNoneIsNil() {
         XCTAssertNil(UnreadableReport.message([], total: 0, home: home))

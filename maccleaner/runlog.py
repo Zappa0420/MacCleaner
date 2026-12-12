@@ -14,8 +14,10 @@ from pathlib import Path
 from .config import CLEAN_LOG_KEEP_DAYS, SCAN_LOG_KEEP_DAYS, Settings
 
 # RunLog が作るログの名前（YYYYMMDD_HHMMSS_<scan|clean>_<pid>.jsonl）。
-# 一覧と自動の整理は、この形の名前の通常ファイルだけを扱う（ほかのファイルには触れない）
-_LOG_NAME_RE = re.compile(r"^(\d{8}_\d{6})_(scan|clean)_\d+\.jsonl$")
+# 一覧と自動の整理は、この形の名前の通常ファイルだけを扱う（ほかのファイルには触れない）。
+# 照合は必ず fullmatch で行う。match と末尾の「$」では、末尾に改行が付いた別の名前
+# （...jsonl\n）にも一致し、関係のないファイルを自動で消してしまうため
+_LOG_NAME_RE = re.compile(r"(\d{8}_\d{6})_(scan|clean)_\d+\.jsonl")
 
 _KEEP_DAYS = {"scan": SCAN_LOG_KEEP_DAYS, "clean": CLEAN_LOG_KEEP_DAYS}
 
@@ -42,7 +44,7 @@ def list_logs(log_dir: Path) -> list[LogFile]:
     except OSError:
         return []
     for name in names:
-        match = _LOG_NAME_RE.match(name)
+        match = _LOG_NAME_RE.fullmatch(name)
         if match is None:
             continue
         try:
