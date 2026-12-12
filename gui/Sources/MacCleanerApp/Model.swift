@@ -217,6 +217,11 @@ final class Model: ObservableObject {
         if on { checked.formUnion(ids) } else { checked.subtract(ids) }
     }
 
+    private static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
     /// 表示中の一覧を作ったときに CLI へ渡した条件
     private var usedOptions = ScanOptions()
 
@@ -225,12 +230,7 @@ final class Model: ObservableObject {
         busy = "スキャン中…"
         // 取り外したディスクなど、今は見つからない場所は渡さない（CLI はエラーにするため）。
         // 設定には残し、つなぎ直せばまた使えるようにする
-        var used = options
-        let missing = used.macTargets.filter { path in
-            var isDirectory: ObjCBool = false
-            return !(FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue)
-        }
-        used.macTargets.removeAll { missing.contains($0) }
+        let (used, missing) = options.droppingMissingTargets(exists: Self.isFolder)
         let requested = options
         Task {
             do {
@@ -261,7 +261,9 @@ final class Model: ObservableObject {
         guard busy == nil, !checked.isEmpty else { return }
         let paths = Array(checked)
         // 一覧を作ったときと同じ条件で処理する（設定を後から変えていても、表示中の一覧に合わせる）
-        let used = usedOptions
+        // スキャンの後で取り外されたディスクは、ここでも除く。その場所の項目は CLI の再スキャンで
+        // 検出されず「処理できなかった」として報告され、ほかの場所の項目は処理される
+        let (used, missing) = usedOptions.droppingMissingTargets(exists: Self.isFolder)
         busy = permanent ? "消去中…" : "ゴミ箱へ移動中…"
         Task {
             var message: String
@@ -276,6 +278,10 @@ final class Model: ObservableObject {
                 if result.failed > 0 {
                     message += "\n\(result.failed) 件は処理できませんでした。"
                     if let first = result.errors.first { message += "\n例: \(first.message)" }
+                }
+                if !missing.isEmpty {
+                    message += "\n次の場所が見つからないため、そこにある項目は処理していません:\n"
+                        + missing.map { ScanOptions.display($0) }.joined(separator: "\n")
                 }
                 if let log = result.log { message += "\n\n実行ログ: \(log)" }
             } catch {

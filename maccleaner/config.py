@@ -31,6 +31,42 @@ def is_mac_file_name(name: str) -> bool:
     return name == ".DS_Store" or (name.startswith("._") and len(name) > 2)
 
 
+# AppleDouble 形式（._ で始まるファイル）の先頭 4 バイト
+APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
+
+
+def is_mac_file_content(name: str, head: bytes) -> bool:
+    """名前と先頭のバイト列から、Mac 特有のファイルと認めてよいか。
+
+    .DS_Store は名前だけで認める。._ で始まるものは、名前が似ているだけの別のファイルを
+    巻き込まないよう、AppleDouble 形式であることを先頭のバイト列で確かめる。
+    検出と削除の両方でこの判定を使う。
+    """
+    if name == ".DS_Store":
+        return True
+    return is_mac_file_name(name) and head[:4] == APPLEDOUBLE_MAGIC
+
+
+# Mac 特有のファイルを探すときに中へ入らないフォルダ。
+# システムが管理する場所と、中身を勝手に変えると壊れるまとまり（アプリやライブラリなど）
+MAC_SKIP_NAMES = frozenset({".git", ".hg", ".svn", ".Trashes", ".Trash", ".Spotlight-V100", ".fseventsd",
+                            ".DocumentRevisions-V100", ".TemporaryItems", ".MobileBackups"})
+MAC_SKIP_SUFFIXES = (".app", ".framework", ".bundle", ".plugin", ".kext", ".appex", ".xpc",
+                     ".photoslibrary", ".musiclibrary", ".tvlibrary", ".sparsebundle")
+
+
+def is_mac_skipped_name(name: str) -> bool:
+    return name in MAC_SKIP_NAMES or name.endswith(MAC_SKIP_SUFFIXES)
+
+
+def is_inside_mac_skipped(path: Path) -> bool:
+    """path そのものか上位のどれかが、中へ入らないと決めたフォルダか（書かれたパスと実体の両方で調べる）。"""
+    for form in {Path(path), Path(os.path.realpath(path))}:
+        if any(is_mac_skipped_name(part) for part in form.parts):
+            return True
+    return False
+
+
 # アンインストール済みアプリのデータが残りやすい ~/Library 配下の場所。
 # Containers / Group Containers はシステムが保護していて移動できない場合があるため含めない
 LEFTOVER_DIRS = ("Application Support", "HTTPStorages", "WebKit", "Cookies")
@@ -95,6 +131,24 @@ class Settings:
     @property
     def log_dir(self) -> Path:
         return self.home / ".local/share/maccleaner/logs"
+
+    def is_excluded(self, path: Path) -> bool:
+        """path が、利用者が除外に指定した場所に触れるか。
+
+        除外した場所そのもの・その配下に加えて、除外した場所を中に含むフォルダも該当とする
+        （そのフォルダを消すと、除外した場所も一緒に消えるため）。
+        書かれたとおりのパスと、リンクを解決したパスの両方で比べる。
+        """
+        if not self.excludes:
+            return False
+        path = Path(path)
+        forms = {path, Path(os.path.realpath(path.parent)) / path.name}
+        for exclude in self.excludes:
+            for base in {Path(exclude), Path(os.path.realpath(exclude))}:
+                for form in forms:
+                    if form == base or base in form.parents or form in base.parents:
+                        return True
+        return False
 
     def allowed_roots(self) -> list[Path]:
         """削除対象として認める場所。これらの配下にないパスは決して移動しない。"""

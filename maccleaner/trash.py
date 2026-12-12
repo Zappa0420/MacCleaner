@@ -11,7 +11,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from .config import Settings, is_mac_file_name
+from .config import Settings, is_inside_mac_skipped, is_mac_file_content, is_mac_file_name
 
 SYSTEM_TRASH = Path("/usr/bin/trash")  # macOS 14 以降に付属
 
@@ -59,10 +59,32 @@ def _under_fixed_root(path: Path, settings: Settings) -> bool:
     return any(Path(os.path.realpath(root)) in real.parents for root in settings.allowed_roots())
 
 
-def _require_plain_file(path: Path, mode: int) -> None:
-    """利用者が指定した場所で扱うのは通常のファイルだけ（フォルダやリンクは扱わない）。"""
+def _require_mac_file(path: Path, mode: int, head: bytes) -> None:
+    """利用者が指定した場所で扱うのは、Mac 特有のファイルと確かめられた通常のファイルだけ。
+
+    フォルダやリンクは扱わない。._ で始まる名前でも、中身が AppleDouble 形式でなければ扱わない。
+    中へ入らないと決めた場所（.git やアプリの中など）にあるものも扱わない。
+    """
     if not stat.S_ISREG(mode):
         raise TrashError(f"通常のファイルではないため処理しません: {path}")
+    if not is_mac_file_content(path.name, head):
+        raise TrashError(f"Mac 特有のファイルと確認できないため処理しません: {path}")
+    if is_inside_mac_skipped(path.parent):
+        raise TrashError(f"対象外の場所にあるため処理しません: {path}")
+
+
+def _head(path: Path) -> bytes:
+    """リンクをたどらずに開き、先頭 4 バイトを読む。読めなければ空。"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return b""
+    try:
+        return os.read(fd, 4)
+    except OSError:
+        return b""
+    finally:
+        os.close(fd)
 
 
 def _unique_destination(trash_dir: Path, name: str) -> Path:
@@ -96,8 +118,10 @@ def _check(path: Path, settings: Settings) -> None:
         mode = os.lstat(path).st_mode
     except OSError:
         raise TrashError(f"すでに存在しません: {path}")
+    if settings.is_excluded(path):
+        raise TrashError(f"除外に指定された場所のため処理しません: {path}")
     if not _under_fixed_root(path, settings):
-        _require_plain_file(path, mode)
+        _require_mac_file(path, mode, _head(path) if stat.S_ISREG(mode) else b"")
 
 
 def move_many(paths: list[Path], settings: Settings,
@@ -232,7 +256,15 @@ def _delete(path: Path, settings: Settings, anchors: dict[Path, Path],
         if identity is not None and (info.st_dev, info.st_ino) != identity:
             raise TrashError(f"確認した時と別のものに置き換わっているため、消去しませんでした: {path}")
         if not _under_fixed_root(path, settings):
-            _require_plain_file(path, info.st_mode)
+            # 開いたフォルダを基準に中身を確かめ直す（検査の後で別のファイルに置き換えられていないか）
+            head = b""
+            if stat.S_ISREG(info.st_mode):
+                file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    head = os.read(file_fd, 4)
+                finally:
+                    os.close(file_fd)
+            _require_mac_file(path, info.st_mode, head)
         if stat.S_ISDIR(info.st_mode):
             _remove_tree(name, fd)
         else:

@@ -30,6 +30,16 @@ public struct ScanOptions: Equatable, Sendable {
         return result
     }
 
+    /// 今は見つからない探す場所（取り外したディスクなど）を除いた条件と、除いた場所を返す。
+    /// CLI は見つからない場所があると全体を中止するので、スキャンでも削除でも渡す前に除く。
+    /// exists は「その場所がフォルダとして存在するか」を答える関数。
+    public func droppingMissingTargets(exists: (String) -> Bool) -> (options: ScanOptions, missing: [String]) {
+        let missing = macTargets.filter { !exists($0) }
+        var result = self
+        result.macTargets.removeAll { missing.contains($0) }
+        return (result, missing)
+    }
+
     /// 表示用に、ホームの配下を ~ で始まる書き方にする。
     public static func display(_ path: String, home: String = NSHomeDirectory()) -> String {
         if path == home { return "~" }

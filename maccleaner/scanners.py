@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import refs
-from .config import is_mac_file_name, CATEGORIES, LEFTOVER_DIRS, Settings
+from .config import (CATEGORIES, LEFTOVER_DIRS, Settings, is_inside_mac_skipped, is_mac_file_content,
+                     is_mac_file_name, is_mac_skipped_name)
 
 _DAY = 86400
 
@@ -321,40 +322,18 @@ def scan_launchagents(settings: Settings) -> list[Item]:
     return items
 
 
-# AppleDouble 形式（._ で始まるファイル）の先頭 4 バイト
-_APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
-
-# Mac 特有のファイルを探すときに中へ入らないフォルダ。
-# システムが管理する場所と、中身を勝手に変えると壊れるまとまり（アプリやライブラリなど）
-_MAC_SKIP_NAMES = {".git", ".hg", ".svn", ".Trashes", ".Trash", ".Spotlight-V100", ".fseventsd",
-                   ".DocumentRevisions-V100", ".TemporaryItems", ".MobileBackups"}
-_MAC_SKIP_SUFFIXES = (".app", ".framework", ".bundle", ".plugin", ".kext", ".appex", ".xpc",
-                      ".photoslibrary", ".musiclibrary", ".tvlibrary", ".sparsebundle")
-
-
-def _is_appledouble(path: Path) -> bool:
-    """._ で始まるファイルが本当に AppleDouble 形式か、先頭のバイト列で確かめる。"""
+def _read_head(path: Path) -> bytes:
+    """ファイルの先頭 4 バイト。読めなければ空。"""
     try:
         with open(path, "rb") as handle:
-            return handle.read(4) == _APPLEDOUBLE_MAGIC
+            return handle.read(4)
     except OSError:
-        return False
+        return b""
 
 
 def is_excluded(path: Path, settings: Settings) -> bool:
-    """path が、利用者が除外に指定した場所そのものか、その配下か。
-
-    書かれたとおりのパスと、リンクを解決したパスの両方で比べる。
-    """
-    if not settings.excludes:
-        return False
-    forms = {path, Path(os.path.realpath(path.parent)) / path.name}
-    for exclude in settings.excludes:
-        for base in {Path(exclude), Path(os.path.realpath(exclude))}:
-            for form in forms:
-                if form == base or base in form.parents:
-                    return True
-    return False
+    """path が、利用者が除外に指定した場所に触れるか（Settings.is_excluded を参照）。"""
+    return settings.is_excluded(path)
 
 
 def scan_macfiles(settings: Settings) -> list[Item]:
@@ -373,12 +352,15 @@ def scan_macfiles(settings: Settings) -> list[Item]:
             continue
         if not stat.S_ISDIR(root_stat.st_mode):
             continue
+        # 指定された場所そのものが、中へ入らないと決めたフォルダ（.git やアプリの中など）なら探さない
+        if is_inside_mac_skipped(target):
+            continue
         for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
             directory = Path(dirpath)
             keep = []
             for name in dirnames:
                 child = directory / name
-                if name in _MAC_SKIP_NAMES or name.endswith(_MAC_SKIP_SUFFIXES):
+                if is_mac_skipped_name(name):
                     continue
                 try:
                     child_stat = os.lstat(child)
@@ -405,7 +387,7 @@ def scan_macfiles(settings: Settings) -> list[Item]:
                     continue
                 if name == ".DS_Store":
                     reason = "Finder の表示設定"
-                elif _is_appledouble(path):
+                elif is_mac_file_content(name, _read_head(path)):
                     reason = "付加情報の控え（AppleDouble）"
                 else:
                     continue  # 名前が ._ で始まるだけの別のファイル

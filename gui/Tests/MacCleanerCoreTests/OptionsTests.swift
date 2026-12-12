@@ -19,6 +19,14 @@ final class OptionsTests: XCTestCase {
         XCTAssertEqual(list, ["/Volumes/A", "/Volumes/USB", "/Users/me/work"])
     }
 
+    func testDroppingMissingTargets() {
+        let options = ScanOptions(excludes: ["/Users/me/work"], macTargets: ["/Volumes/USB", "/Users/me/docs"])
+        let result = options.droppingMissingTargets { $0 != "/Volumes/USB" }  // USB は取り外し済み
+        XCTAssertEqual(result.options, ScanOptions(excludes: ["/Users/me/work"], macTargets: ["/Users/me/docs"]))
+        XCTAssertEqual(result.missing, ["/Volumes/USB"])
+        XCTAssertEqual(options.droppingMissingTargets { _ in true }.missing, [])
+    }
+
     func testDisplayAbbreviatesHome() {
         XCTAssertEqual(ScanOptions.display("/Users/me/work", home: "/Users/me"), "~/work")
         XCTAssertEqual(ScanOptions.display("/Users/me", home: "/Users/me"), "~")

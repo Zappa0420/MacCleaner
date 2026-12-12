@@ -432,6 +432,44 @@ class MacFilesTests(Base):
         found = self.paths(scanners.scan(self.settings, ("logs",)))
         self.assertEqual(found, {"home/Library/Logs/other/app.log"})
 
+    def test_folder_containing_excluded_place_is_not_listed_or_removed(self) -> None:
+        # キャッシュの中のサブフォルダを除外したら、それを含む親フォルダも候補に出さない
+        # （親を消すと、除外したサブフォルダも一緒に消えるため）
+        make_file(self.lib / "Caches/com.example.app/keep/data", 60)
+        make_file(self.lib / "Caches/com.example.app/other", 60)
+        age_tree(self.lib / "Caches/com.example.app", 60)
+        make_file(self.lib / "Caches/com.example.gone/data", 60)
+        age_tree(self.lib / "Caches/com.example.gone", 60)
+        self.settings.excludes = [self.lib / "Caches/com.example.app/keep"]
+        found = self.paths(scanners.scan(self.settings, ("caches",)))
+        self.assertEqual(found, {"home/Library/Caches/com.example.gone"})
+        # 一覧を経ずに直接渡されても、削除の検査で止める
+        parent = self.lib / "Caches/com.example.app"
+        results = delete_many([parent], self.settings)
+        self.assertIn("除外に指定された場所", results[0][2])
+        with self.assertRaises(TrashError):
+            move_to_trash(parent, self.settings, use_system_trash=False)
+        self.assertTrue((parent / "keep/data").exists())
+
+    def test_lookalike_file_cannot_be_removed(self) -> None:
+        # ._ で始まるだけの普通のファイルは、検出されないだけでなく、直接渡されても削除しない
+        notes = make_file(self.disk / "photos/._notes", 1, b"just a text file")
+        results = delete_many([notes], self.settings)
+        self.assertIn("Mac 特有のファイルと確認できない", results[0][2])
+        with self.assertRaises(TrashError):
+            move_to_trash(notes, self.settings, use_system_trash=False)
+        self.assertTrue(notes.exists())
+
+    def test_protected_place_given_as_target_is_not_searched(self) -> None:
+        # .git やアプリの中を直接指定しても探さず、直接渡されても削除しない
+        in_git = make_file(self.disk / "repo/.git/.DS_Store", 1)
+        in_app = make_file(self.disk / "Tool.app/Contents/Resources/.DS_Store", 1)
+        self.settings.mac_targets = [self.disk / "repo/.git", self.disk / "Tool.app/Contents"]
+        self.assertEqual(scanners.scan(self.settings, ("macfiles",)), [])
+        results = delete_many([in_git, in_app], self.settings)
+        self.assertEqual([r[1] for r in results], [None, None])
+        self.assertTrue(in_git.exists() and in_app.exists())
+
     def test_exclude_given_through_a_link_still_applies(self) -> None:
         os.symlink(self.disk / "photos", self.root / "alias")
         self.settings.excludes = [self.root / "alias"]
